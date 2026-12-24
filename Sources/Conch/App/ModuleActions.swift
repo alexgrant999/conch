@@ -8,8 +8,8 @@ import AppKit
 enum ModuleActions {
     private static var store: SessionStore { SessionStore.shared }
 
-    static func openInClaude(_ module: ModuleInfo) {
-        AppActions.newClaude(in: module.path)
+    static func openInAssistant(_ module: ModuleInfo) {
+        AppActions.newAssistant(in: module.path)
     }
 
     static func openReadme(_ module: ModuleInfo) {

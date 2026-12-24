@@ -28,12 +28,21 @@ inside your files and list the change you want under "Contract requests" in your
 
 - A session is one pty running the user's login shell. Kinds: `.shell`, `.claude` (local Claude Code CLI), `.cloud`
   (`claude --cloud`, a Claude Code web session started or attached from the terminal).
-- Claude sessions run `<shell> -l -i -c '<claude argv>; exec <shell> -l'` so the user drops into a shell when Claude
+- Claude sessions run `<shell> -l -i -c '<claude argv>\nexec <shell> -l'` so the user drops into a shell when Claude
   exits and the login profile has set PATH. See `LaunchCommand` docs for the argv rules.
+- Assistant sessions (Claude, Codex, Aider, a custom CLI) first check their program with `type` in that shell. A
+  missing one prints what to install, not the shell's "command not found", and the pane is a plain shell. Smoke check
+  23b.
 - New Claude sessions get a fresh UUID passed as `--session-id`. On app relaunch they come back as
   `claude --resume <uuid>` when the transcript file exists. This is how sessions survive a restart.
 - Remote Control (`--remote-control <name>`, default on in settings) makes a local Claude session show up in
   claude.ai/code and the Claude mobile app. The name is the session's display name.
+- `Conch new <folder> [--name] [--prompt]` (App/RemoteOpen.swift) asks the running Conch for a Claude session with
+  Remote Control on, through a distributed notification, and launches the app first when it is not running. Panes get
+  the executable's path in `CONCH_CLI`. Open Phone Launcher starts a Claude session whose appended system prompt tells
+  it to run that command, so sessions can be started from the Claude app. A folder inside the project roots is marked
+  trusted in Claude's config first (Services/FolderTrust.swift), since the trust question can only be answered at the
+  Mac. Smoke check 26.
 - A group is one tab: one or more sessions side by side (split right). The sidebar lists sessions, grouped into
   sections by project root (nearest ancestor with `.git`, else the cwd).
 
@@ -69,12 +78,12 @@ categories So and Sm, the Braille block U+2800 to U+28FF, Dingbats U+2700 to U+2
 App menu: About Conch, Settings (Cmd+,), Hide, Hide Others, Show All, Quit (Cmd+Q).
 
 Session menu:
-- New Claude Session (Cmd+N), in the active session's live cwd
+- New Assistant Session (Cmd+N) in the active session's live cwd, plus New Session With for an explicit assistant
 - New Terminal (Cmd+T)
 - New Web Session (Cmd+Shift+N), palette in newCloudSession mode
-- Open Folder (Cmd+O)
+- Open Folder (Cmd+O) with a folder picker and a one-time assistant choice
 - Quick Open (Cmd+P)
-- Split Right with Terminal (Cmd+D), Split Right with Claude (Cmd+Shift+D)
+- Split Right with Terminal (Cmd+D), Split Right with Assistant (Cmd+Shift+D), plus Split Right Using for an explicit assistant
 - Rename (Cmd+Shift+R), Close (Cmd+W)
 - Clear Scrollback (Cmd+K)
 - New Claude in Worktree (Cmd+Option+N), after New Web Session, enabled inside a git repo
@@ -92,7 +101,7 @@ View menu: Toggle Sidebar (Cmd+B), Command Palette (Cmd+Shift+P), Bigger (Cmd+=)
 
 Window menu: Minimize (Cmd+M), Zoom, Next Session (Cmd+Shift+]), Previous Session (Cmd+Shift+[), Next Pane
 (Cmd+Option+Right), Previous Pane (Cmd+Option+Left), Jump to Next Waiting (Cmd+J: needsInput before done, oldest
-first), Modules (Cmd+Shift+M), Session 1 to 9 (Cmd+1 to Cmd+9 select group by sidebar index).
+first), Modules (Cmd+Shift+M), Checks (Cmd+Shift+K), Session 1 to 9 (Cmd+1 to Cmd+9 select group by sidebar index).
 
 Ctrl+Tab and Ctrl+Shift+Tab cycle sessions (local key event monitor, so the terminal does not get the tab).
 
@@ -138,8 +147,8 @@ The runner sets `CONCH_STATE_PATH` so real state is untouched. Checks:
 ## Sidebar and palette (sidebar agent)
 
 Sidebar:
-- Top bar: a primary "New Claude" button (sparkle icon), a "New Terminal" button, and a Quick Open (magnifier) button,
-  each with a tooltip showing its shortcut.
+- Top bar: a "New Session" button with an assistant menu, a "New Terminal" button, a Quick Open (magnifier) button,
+  each with a tooltip showing its shortcut, and a sort menu (see Sidebar sort in v0.2 features).
 - List with one section per `store.sections` entry (header: project name, plus a hover "+" menu for Claude or a
   terminal at the project root), then the Older section (see v0.2 features). Rows are sessions; second and later
   panes of a split group are indented with a small split glyph so groups read clearly.
@@ -152,14 +161,14 @@ Sidebar:
   otherwise the kind icon (terminal for shell, sparkle in Claude orange #D97757 for claude, cloud for cloud).
 - Double-click a row or `store.renamingSessionID == id` shows an inline TextField. Return commits via
   `store.rename`, Escape cancels. Either sets `renamingSessionID` to nil.
-- Context menu: Rename, Split Right with Terminal, Split Right with Claude, New Claude Session Here, New Terminal Here,
+- Context menu: Rename, Split Right with Terminal, Split Right with Assistant, New Assistant Session Here, New Terminal Here,
   Reveal in Finder, Open in VS Code, Copy Path, Close.
-- Dropping a folder from Finder onto the sidebar starts a Claude session there.
+- Open Folder is visible below the list. Dropping folders on the sidebar or Dock icon starts the default assistant in each directory.
 - Native look: `.listStyle(.sidebar)`, SF Symbols, no custom chrome beyond what is described.
 
-EmptyStateView: a calm centred block with the app name, one line ("Run Claude Code and terminals side by side"), and
-three buttons: New Claude Session (Cmd+N), New Terminal (Cmd+T), Quick Open (Cmd+P), plus up to five recent
-directories as quick links that start Claude there.
+EmptyStateView: a calm centred block with the app name, one line ("Run coding assistants and terminals side by side"), and
+four buttons: Open Folder (Cmd+O), New Assistant Session (Cmd+N), New Terminal (Cmd+T), Quick Open (Cmd+P), plus up to five recent
+directories as quick links that start the default assistant there.
 
 Command palette:
 - A borderless key-capable child panel, about 620 wide, near the top centre of the main window, rounded with a
@@ -168,15 +177,15 @@ Command palette:
   while the panel is key so modifiers are visible.
 - quickOpen: matching open sessions (Return switches), then recent directories and scanned projects
   (`ProjectScanner.scan(roots: settings.projectRoots)` off the main thread, cached for 60 s). Projects: Return starts
-  Claude, Cmd+Return a terminal. Right-aligned hint text shows the keys. If the query is a web session id or
+  the default assistant, Cmd+Return a terminal. Right-aligned hint text shows the keys. If the query is a web session id or
   claude.ai/code URL (`LaunchCommand.isCloudAttachTarget`), the first item is "Attach to web session", which calls
   `store.newCloud(target:in:)` in `store.defaultDirectory()`.
   If the query contains a local Claude Code session id (a bare UUID or a pasted `claude --resume <id>`) with a
   transcript (`LaunchCommand.resumeTarget(in:)`), an item "Resume Claude session" calls
   `store.resumeClaude(sessionID:in:)` in the directory the transcript recorded, which runs `claude --resume <id>`,
   or switches to the Conch session already running it.
-- commands: New Claude Session, New Terminal, New Web Session, Open Folder, Split Right with Terminal, Split Right
-  with Claude, Rename Session, Close Session, Clear Scrollback, Toggle Sidebar, Bigger Text, Smaller Text,
+- commands: New Session for each coding assistant, New Terminal, New Web Session, Open Folder, Split Right with Terminal, Split Right
+  with the default assistant, Rename Session, Close Session, Clear Scrollback, Toggle Sidebar, Bigger Text, Smaller Text,
   Reveal in Finder, Open in VS Code, Settings, and "Remote Control for New Sessions: On/Off" which toggles the
   setting. Show each command's shortcut.
 - newCloudSession: one field, placeholder "Describe a task for a new Claude Code web session", footer showing the
@@ -210,6 +219,9 @@ and smoke test through one call each (see the v0.2 contract in Contract/Types.sw
   folder is gone. Off the main thread, per-file cache. Smoke check 11.
 - Attention jump and menu bar (App/Menu+Attention, App/AttentionStatusItem, SessionStore.waitingSessions): counts
   what the dock badge counts. Setting `conch.showInMenuBar`, default on. Smoke check 12.
+- Keep awake (Services/KeepAwake, hook in SessionStore.wire): a PreventUserIdleSystemSleep assertion while any
+  session other than a shell or cloud one is `.busy`, and for one hour after the last one stops. Setting
+  `conch.keepAwakeWhileWorking`, default on. Not started in the smoke test. Smoke check 29.
 - Layouts and startup commands (Model/LayoutStore, Model/SessionStore+Layouts, App/LayoutActions): one layout per
   project root in layouts.json next to the state file. `LaunchSpec.command` runs as
   `<shell> -l -i -c '<command>; exec <shell> -l'`. Smoke check 13.
@@ -254,6 +266,18 @@ and smoke test through one call each (see the v0.2 contract in Contract/Types.sw
   This week is the current `seven_day` window (whole days from the day it started), else the last 7 days. One toolbar
   item after the flexible space, setting `conch.showUsageInToolbar`, default on. The last prompt drops when the
   terminal area is under 600 pt wide, the labels under 480. Smoke check 17.
+- Sidebar sort (Model/SidebarSort, Model/SessionStore, App/Menu+Sort, UI/Palette+Sort): `settings.sidebarSort`
+  (`conch.sidebarSort`, default `.attention`) orders `groups`, so the sidebar, Cmd+1...9 and Ctrl+Tab all follow it.
+  `projectOrder` stays the order groups were opened in and is still what gets saved. The project sections and the
+  Older groups are each sorted, ties keep `projectOrder`, then regrouped so a project stays one block placed where its
+  first group sorts. `.attention`: a group with a pane on needsInput, then one with a pane done, each by when it was
+  raised (the Cmd+J order), then one with a non-shell pane whose activity is idle, then the rest; sessions inside a
+  restore quiet period do not count. The selected group never sorts below the best place it had since it was selected
+  (`heldPlace`), because showing it clears its attention and typing sets it working.
+  `.recent`: latest last active time first, the selected group and anything used in the last 60 s tying as now.
+  `.name`: project name, then the first pane's display name. `.opened`: `projectOrder` as is. Re-sorted on attention
+  changes, structural and selection changes, the setting, and the 2 s tick, publishing only when the order changed.
+  Chosen from a menu button in the sidebar's top bar, View > Sort Sessions By, and the palette. Smoke check 28.
 - Older (Model/SessionStore, UI/Sidebar+Older, App/SettingsView): each session has a last active time, the latest
   of typing (keys, pastes, text sent as if typed), counted output and a visibility change, on the store's injectable
   clock. Output from a restored session inside its restore quiet period does not count, and each restore ends only
@@ -307,7 +331,8 @@ and smoke test through one call each (see the v0.2 contract in Contract/Types.sw
   `session_meta` first line of rollouts in the day folders since 30 s before it first saw the session, and gives
   each session the oldest unclaimed one for its folder (symlinks resolved) started no earlier than that. Layouts
   save Codex panes as a fresh spec in the same folder. Copy cleanup stays Claude-only. Ask Codex to Review (a Claude
-  session) and Ask Claude to Review (a Codex session), in the Session menu and the palette, need the agent running and
+  session) and Ask Claude to Review (a Codex session), in the Session menu, the palette and the sidebar row menu,
+  need the agent running and
   idle and no review of it under way. They create `<folder>/.conch/reviews/` (folder: Claude's reported project
   folder, else the live folder), add `.conch` to the repository's info/exclude, and open the other agent split into
   the author's group, unselected, named "Codex review" or "Claude review", with a one-line request naming the note
@@ -316,3 +341,89 @@ and smoke test through one call each (see the v0.2 contract in Contract/Types.sw
   the author once it can take it: Claude at an empty prompt (ContextActions), Codex idle with no user input since the
   request (`TerminalSession.lastInputAt`). It says once that the review is waiting, and gives up with the note's path
   if the reviewer closes before writing it or time runs out. Smoke check 21.
+- Catch up (Services/SessionSummaries, App/CatchUp, hooks in SessionStore.notify, App/Menu+Attention,
+  App/AttentionStatusItem, UI/Palette+Attention): when a session raises `.done` or `.needsInput`, SessionSummaries
+  reads the end of its screen (120 scrollback rows, Claude Code's input box and status line dropped, last 3,000
+  characters) and asks Apple's on-device model (FoundationModels, macOS 26 or later with Apple Intelligence on) for one
+  sentence: the outcome, what it wants, or for Catch Up what it is doing. Plain text with permissive guardrails,
+  since those do not apply to @Generable output and terminal output often trips the default ones. The notification
+  waits up to 6 s for it and falls back to "Finished" or the program's message. Summaries are kept per session until
+  it is seen or closed and show as the menu bar item's subtitles. Catch Up (Shift+Cmd+J, the palette, the menu bar
+  item) is a sheet listing waiting, then finished, then busy sessions out of sight, summarising the ones it lacks.
+  Without the model it lists the same rows with the old wording. FoundationModels is weak-linked so macOS 14 to 25
+  still launch. Smoke check 24.
+- Session holder (Sources/ConchHolder, Terminal/SessionHolder, TerminalSession.usesHolder/isHeld,
+  SessionStore.stopOrphanedHolders, AppDelegate quit): with `conch.keepSessionsRunning` (default on, only while
+  restore is on) a pane runs `ConchHolder attach --socket <s> --pidfile <p> -- <the launch plan's command>`. Attach
+  connects to a holder on `<s>`, or starts `ConchHolder serve` with POSIX_SPAWN_SETSID and no inherited descriptors,
+  which forkpty-runs the command, writes the program's pid to `<p>`, keeps the last 1 to 2 MiB of output and exits
+  with the program. Sockets live in `/tmp/conch-<uid>/<FNV hash of the state path>/<session id>.sock`, mode 0700 and
+  peer uid checked, so isolated instances never share holders. Frames: kind byte, 4-byte length, payload (A attach
+  with size, D data, W resize, T end the program; R replay done, X exit code). On attach the holder replays its
+  buffer (from a line start when trimmed), then steps the width down and back when a full-screen program has the
+  foreground so it redraws. Attach drops pane input until 0.4 s after the replay, since the terminal answers
+  replayed queries. Process info for a held session comes from the pid file and `proc_bsdinfo.e_tpgid`. Quit sends
+  `terminate(endingProgram: false)` (attach ends, program stays), skipping the running-process alert for held
+  sessions. Closing a pane, Quit and End Sessions (Option+Cmd+Q) and quitting with the setting off send T, and the
+  holder hangs up the foreground group and the program, then SIGKILLs both after 2 s. After restore,
+  stopOrphanedHolders sends T to holders whose session is neither open nor waiting in unrestoredGroups. Other smoke
+  checks run with the setting off. Smoke check 25.
+- Checks (Services/CheckIndex, Services/CheckScheduler, Services/CheckLibrary, App/CheckActions,
+  App/ChecksWindowController, App/Menu+Checks, UI/ChecksView, UI/ChecksSidebarSection, UI/Palette+Checks): a check is
+  a child folder of `conch.checksFolder` (default `~/Library/Application Support/Conch/Checks`; an isolated instance
+  uses `Checks` next to its state file) whose name is letters, digits, "-", "_" and "." (not first) and which holds a
+  check.json. check.json is CheckConfig: name, enabled, schedule {frequency minutes|hourly|daily|weekdays|weekly,
+  everyMinutes, minute, hour, weekday 0 to 6 from Sunday}, folder, model, fullAccess, oncePerDay, activeHours,
+  fromHour, toHour, minBattery, keepAwake, maxMinutes, notify never|failures|replies. Missing or bad values decode
+  to the defaults, since people and Claude edit the file. The prompt is prompt.md (PROMPT.md when only that
+  exists), plus optional before.sh and after.sh. Each check gets `~/Library/LaunchAgents/<bundle id>.check.<folder>.plist`
+  running `/bin/bash <state folder>/check-runner.sh <check folder>` with StartInterval (minutes) or
+  StartCalendarInterval (one dict per weekday for weekdays). Sync, after every library load, rewrites the runner
+  when it differs, writes changed plists and reloads them with launchctl bootout and bootstrap, bootstraps jobs
+  launchd lost on the first sync of a run, and boots out and deletes plists with the prefix whose check is gone. An
+  isolated instance writes plists next to its state file and never calls launchctl. The runner reads check.json
+  with plutil on every run. Scheduled firings exit at once when the check is off, outside fromHour..<toHour (a
+  window can cross midnight), after a success the same day with oncePerDay, or on battery under minBattery (which
+  writes runs/last-skip). Run Now creates `.run-now` and kickstarts the job, so the run is launchd's own with its
+  privacy permissions, falling back to bootstrap then kickstart; the marker skips the gates. Test in Terminal runs
+  the runner in terminal mode in a new terminal: no gates, before.sh output shown, claude interactive. A run takes
+  the lock folder `.running` (pid and run id), so runs never overlap. A lock whose pid is gone belongs to a dead
+  runner: its record becomes interrupted and its after.sh runs before the next run. A run gets the id
+  yyyyMMdd-HHmmss, a fresh session id, caffeinate -w for its lifetime with keepAwake, before.sh in the working
+  folder (a failure stops it), then `claude -p --session-id <id> --name "Check: <name>" [--model] [--permission-mode
+  bypassPermissions] -- <prompt>` with {{TODAY}}, {{NOW}}, {{LAST_RUN}} and {{CHECK_DIR}} filled in, stopped after
+  maxMinutes, then after.sh, even on a failure or a signal. claude is CONCH_CLAUDE, else on PATH with the usual
+  install folders, else the login shell's. runs/<id>.json records trigger, sessionId, started, finished, exitCode
+  and status (running, ok, failed, interrupted), .out the reply and .log everything. A success writes
+  runs/last-success with its local start time, which is {{LAST_RUN}} and the once-a-day gate. The newest 100 runs
+  are kept. The library reloads at launch, when the app becomes active, when the folder setting changes, after an
+  edit, and every 4 s while the Checks window is open or a run is going, else every 60 s. Runs that finish after
+  the first load post one notification each (identifier `check:<folder>`, so a newer run replaces it) when notify
+  asks: failures for failures, replies also for an ok run whose reply is not empty or just NOTHING; Test in
+  Terminal runs never do. Clicking one opens the window on that run. The window lists checks, then the selected
+  check's runs (newest 5, Show All for the rest; a run opens to its reply, Open in Conch resumes its session in the
+  folder its transcript recorded, Show Log opens the log or follows a running one in a terminal), the prompt,
+  schedule, run options and scripts. Edits are drafts kept per check for the run of the app until Save (Cmd+S);
+  the on/off switch saves at once. Edit with Claude opens a Claude session in the check folder with a first
+  message describing the files. Delete boots out the job and moves the folder to the Trash. The sidebar section
+  sits under Modules, outside the List, hidden with no checks, collapsible (`conch.checksCollapsed`), and shows
+  the count of failed checks while collapsed. The palette has Checks, New Check and Run <name> Now; Quick Open
+  matches checks by name after modules. Smoke check 27.
+
+## Voice (`Sources/Conch/Voice`)
+
+- `VoiceControl` owns the two modes, dictating and controlling. Speech comes from `SpeechListener`, input goes out through `MacInput`.
+- One recogniser per phrase, the next kept ready. `SpeechAnalyzer.finalize` followed by more audio garbles short phrases, so never reuse one. `PauseDetector` ends a phrase after 0.7 s of quiet, from loudness.
+- `VoiceGrammar` handles whole phrases that are simple commands. nil means Claude gets it, so it must not match a phrase with more to it.
+- `LiveTyping` types words two updates agree on and corrects them when the phrase is final. It never deletes after the caret may have moved.
+- `VoiceAgent` keeps one `claude -p` process with stream-json in and out, no built-in tools, no settings and no saved session. Its tools (`VoiceTools`: act, look, sessions, show, remember, confirm) reach the app through `Conch voice-tools <socket>` (`VoiceBridge`), one connection, same user, with a key.
+- `VoiceRisk` decides in code which steps need a yes and which are refused. New steps go through it. The panel is out of Claude's reach: hidden from pictures, clicks on its frame refused, and its buttons ignore events Conch made.
+- Every event Conch posts carries `MacInput.tag`. `UserInputWatch` treats any other mouse or key event as the user taking over. Voice control does not start without it.
+- Stop halts `VoiceTools` before it tells Claude, so nothing more happens on screen in between.
+- `MacReader` finds and ends whatever is reading aloud: the Mac's own reader (Speak Selection) or `say`, neither of which Conch owns. While one speaks and the filter below is off or failed, `VoiceControl.heardOverReader` drops everything heard except a stop, so an article is never obeyed. Dictating with the filter off is the exception, on purpose.
+- `voiceIgnoresMacSound`, default on, turns on `AVAudioEngine` voice processing for the microphone, which removes what the Mac plays. It can only change while the engine is stopped, so `SpeechListener.filter` restarts it. Only the first channel is used, the others are raw microphones.
+- `VoiceLessons` keeps what Claude was told to remember in `Voice/lessons.txt` next to state.json, added to its instructions when the process starts. `VoiceRisk.remember` asks unless the user asked for it out loud.
+- What works and what does not in real use is kept in `docs/voice-notes.md`. Add to it when voice control gets something wrong.
+- `VoicePanel` is the pill at the top of the screen, `VoiceCard` the results under it. `VoicePillText.from` decides what the pill says. The task name is the `task` argument Claude gives with its first tool call, cards come from the `show` tool. Both windows are in `VoiceTools.ownWindows`, out of Claude's reach. Card text can come from a web page, so links open only on your own click and only as web or mail links.
+- `voiceTextScale`, `voiceLook` and `voiceCardWidth` set the size, light or dark, and card width.
+- Smoke checks 30 to 42. `CONCH_SMOKE_ONLY=voice` runs just these, `CONCH_VOICE_LIVE=1` adds real Claude requests, `CONCH_VOICE_INPUT=1` takes the mouse and keyboard for a test window.

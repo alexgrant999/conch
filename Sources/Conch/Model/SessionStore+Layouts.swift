@@ -57,7 +57,11 @@ extension LayoutPane {
             return LayoutPane(customName: customName,
                               spec: .claude(spec.cwd, remoteControl: spec.claude?.remoteControl ?? false))
         case .codex:
-            return LayoutPane(customName: customName, spec: .codex(spec.cwd))
+            var saved = LaunchSpec.codex(spec.cwd)
+            saved.codex?.extraArgs = spec.codex?.extraArgs ?? []
+            return LayoutPane(customName: customName, spec: saved)
+        case .aider, .custom:
+            return LayoutPane(customName: customName, spec: spec)
         case .cloud:
             return nil
         }

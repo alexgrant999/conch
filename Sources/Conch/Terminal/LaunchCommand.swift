@@ -27,7 +27,7 @@ enum LaunchCommand {
         return "/bin/zsh"
     }
 
-    /// The agent CLI argv for a session (claude, or codex, see `codexArgv`), or nil for `.shell`.
+    /// Arguments for the built-in assistants. Shells and custom commands use the login shell directly.
     /// Rules:
     /// - `.claude`, no transcript yet: `claude --session-id <uuid>` then `--remote-control=<name>` when enabled,
     ///   then `--model=<model>` when set, then extraArgs.
@@ -38,11 +38,19 @@ enum LaunchCommand {
     /// Optional values are attached with "=": as a separate argv entry, a name or task starting with "-" would be
     /// parsed as an unknown option and claude would refuse to start.
     /// - `.cloud` with a description, restoring: nil (do not create a duplicate web session), see `plan`.
-    static func claudeArgv(for spec: LaunchSpec, displayName: String, restoring: Bool) -> [String]? {
+    static func agentArgv(for spec: LaunchSpec, sessionID: UUID, displayName: String, restoring: Bool) -> [String]? {
         let options = spec.claude ?? ClaudeOptions()
         switch spec.kind {
-        case .shell:
+        case .shell, .custom:
             return nil
+        case .aider:
+            let history = Persistence.stateURL.deletingLastPathComponent()
+                .appendingPathComponent("aider-\(sessionID.uuidString.lowercased())")
+            var argv = ["aider", "--model", "ollama_chat/\(spec.aiderModel ?? "qwen2.5-coder:7b")",
+                        "--chat-history-file", history.appendingPathExtension("md").path,
+                        "--input-history-file", history.appendingPathExtension("input").path]
+            if restoring { argv.append("--restore-chat-history") }
+            return argv
         case .claude:
             // Claude Code names transcripts with the lowercase form, so always pass that.
             let id = options.sessionID.uuidString.lowercased()
@@ -76,14 +84,15 @@ enum LaunchCommand {
     /// Full plan for spawning a session.
     /// - `.shell`: `<shell> -l` in `startDirectory`. With a startup command: `<shell> -l -i -c '<command>
     ///   exec <shell> -l'` (a newline between them) in `spec.cwd`.
-    /// - Claude kinds: `<shell> -l -i -c '<quoted claude argv>; exec <shell> -l'` in `spec.cwd`, so the user lands
-    ///   in a shell when Claude exits.
+    /// - Claude kinds: `<shell> -l -i -c '<quoted claude argv>\nexec <shell> -l'` in `spec.cwd`, so the user lands
+    ///   in a shell when Claude exits. The argv runs behind `ifInstalled`, as does a custom CLI command.
     /// - `.cloud` description on restore: plain shell plus a banner saying the web session is at claude.ai/code.
     /// Environment: the app's environment minus CLAUDECODE and CLAUDE_CODE_* variables, plus TERM=xterm-256color,
-    /// COLORTERM=truecolor, TERM_PROGRAM=Conch, TERM_PROGRAM_VERSION, LANG (en_US.UTF-8 when unset), CONCH_SESSION_ID.
+    /// COLORTERM=truecolor, TERM_PROGRAM=Conch, TERM_PROGRAM_VERSION, LANG (en_US.UTF-8 when unset), CONCH_SESSION_ID,
+    /// CONCH_CLI (this executable, for `Conch new`).
     static func plan(for spec: LaunchSpec, sessionID: UUID, displayName: String, startDirectory: String, restoring: Bool) -> LaunchPlan {
         let shell = userShell()
-        let argv = claudeArgv(for: spec, displayName: displayName, restoring: restoring)
+        let argv = agentArgv(for: spec, sessionID: sessionID, displayName: displayName, restoring: restoring)
 
         var banner: String?
         if spec.kind == .cloud, argv == nil {
@@ -91,19 +100,25 @@ enum LaunchCommand {
             banner = cloudRestoreBanner(task: task)
         }
 
-        let startup = spec.kind == .shell ? spec.command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" : ""
+        let runsCommand = spec.kind == .shell || spec.kind == .custom
+        let startup = runsCommand ? spec.command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" : ""
         // A startup command runs in spec.cwd, not where the shell was last left: the command may cd itself
         // (`cd web && npm run dev`), and starting in web would break that cd on the next launch.
         let directory = existingDirectory(worktreeDirectory(for: spec)
             ?? (argv == nil && startup.isEmpty ? startDirectory : spec.cwd))
         let args: [String]
-        if let argv {
+        let exec = "exec \(shellQuote(shell)) -l"
+        if let argv, let program = argv.first {
             let command = argv.map(shellQuote).joined(separator: " ")
-            args = ["-l", "-i", "-c", "\(command); exec \(shellQuote(shell)) -l"]
+            args = ["-l", "-i", "-c", "\(ifInstalled(program, run: command, kind: spec.kind))\n\(exec)"]
         } else if !startup.isEmpty {
             // Like a Claude session: the command runs in the login shell, then the pane drops into a plain shell.
             // A newline, not "; ", so a trailing comment cannot swallow the exec and a trailing "&" stays valid.
-            args = ["-l", "-i", "-c", "\(startup)\nexec \(shellQuote(shell)) -l"]
+            var command = startup
+            if spec.kind == .custom, let program = programName(of: startup) {
+                command = ifInstalled(program, run: startup, kind: .custom)
+            }
+            args = ["-l", "-i", "-c", "\(command)\n\(exec)"]
         } else {
             args = ["-l"]
         }
@@ -231,6 +246,7 @@ enum LaunchCommand {
             env["LANG"] = "en_US.UTF-8"
         }
         env["CONCH_SESSION_ID"] = sessionID.uuidString.lowercased()
+        env[RemoteOpen.cliVariable] = Bundle.main.executablePath
         return env.map { "\($0.key)=\($0.value)" }.sorted()
     }
 

@@ -340,7 +340,9 @@ final class PaletteModel: ObservableObject {
         case .commands: items = commandItems()
         case .newCloudSession: items = []
         }
-        if keepHighlight, let previousID, let index = items.firstIndex(where: { $0.id == previousID }) {
+        // Projects and conversations load after the palette opens. A highlight the user moved stays on its row,
+        // otherwise the new top row (often the project folder) is the one Return runs.
+        if keepHighlight, highlighted > 0, let previousID, let index = items.firstIndex(where: { $0.id == previousID }) {
             highlighted = index
         } else {
             highlighted = 0
@@ -368,6 +370,7 @@ final class PaletteModel: ObservableObject {
                 primary: { store.resumeClaude(sessionID: target.sessionID, in: target.directory) }
             ))
         }
+        let pinned = result.count
 
         var sessions: [(score: Int, order: Int, item: PaletteItem)] = []
         for (order, session) in store.allSessions.enumerated() {
@@ -411,8 +414,8 @@ final class PaletteModel: ObservableObject {
             }
             directories.append((score + bonus, directories.count, PaletteItem(
                 id: "dir:\(path)", symbol: symbol, title: name, titleMatches: positions, detail: detail,
-                hint: "↩ Claude  ⌘↩ Terminal",
-                primary: { AppActions.newClaude(in: path) },
+                hint: "↩ \(store.settings.defaultAssistant.name)  ⌘↩ Terminal",
+                primary: { AppActions.newAssistant(in: path) },
                 secondary: { AppActions.newTerminal(in: path) }
             )))
         }
@@ -424,8 +427,17 @@ final class PaletteModel: ObservableObject {
         for entry in projects {
             addDirectory(path: entry.path, name: entry.name, detail: entry.detail, symbol: "folder", bonus: 0)
         }
-        result += Self.ranked(directories, ordered: q.isEmpty).prefix(Self.maxDirectoryItems)
+        var folders = Array(Self.ranked(directories, ordered: q.isEmpty).prefix(Self.maxDirectoryItems))
+        // A folder whose name matches goes first, so a project's name and Return opens it with the default
+        // assistant. A session, layout or conversation whose own title matches better stays above it.
+        if !q.isEmpty, let index = folders.firstIndex(where: { !$0.titleMatches.isEmpty }),
+           let score = FuzzyMatcher.match(q, in: folders[index].title)?.score,
+           result[pinned...].allSatisfy({ (FuzzyMatcher.match(q, in: $0.title)?.score ?? .min) <= score }) {
+            result.insert(folders.remove(at: index), at: pinned)
+        }
+        result += folders
         result += moduleItems(query: q)
+        result += checkItems(query: q)
         return result
     }
 
@@ -439,26 +451,35 @@ final class PaletteModel: ObservableObject {
                         hint: shortcut, primary: action)
         }
 
-        var all: [PaletteItem] = [
-            command("New Claude Session", "sparkle", "⌘N", tint: SessionGlyph.claudeOrange) { AppActions.newClaude() },
+        var all = CodingAssistant.allCases.map { assistant in
+            command("New \(assistant.name) Session", "plus", assistant == store.settings.defaultAssistant ? "⌘N" : nil) {
+                AppActions.newAssistant(assistant)
+            }
+        }
+        all += [
             command("New Terminal", "terminal", "⌘T") { AppActions.newTerminal() },
             PaletteItem(id: "cmd:New Web Session", symbol: "cloud", title: "New Web Session", hint: "⇧⌘N",
                         keepsOpen: true, primary: { [weak self] in self?.setMode(.newCloudSession) }),
             command("Open Folder", "folder", "⌘O") { AppActions.openFolder() },
+            command("Open \(RemoteOpen.launcherName)", "iphone", nil,
+                    detail: "Start sessions on this Mac from the Claude app") { AppActions.openPhoneLauncher() },
         ]
         if let active {
             let name = active.displayName
             all += [
                 command("Split Right with Terminal", "rectangle.split.2x1", "⌘D") { AppActions.newTerminal(split: true) },
-                command("Split Right with Claude", "rectangle.split.2x1", "⇧⌘D") { AppActions.newClaude(split: true) },
+                command("Split Right with \(store.settings.defaultAssistant.name)", "rectangle.split.2x1", "⇧⌘D") {
+                    AppActions.newAssistant(split: true)
+                },
                 command("Rename Session", "pencil", "⇧⌘R", detail: name) { AppActions.beginRename(active) },
                 command("Close Session", "xmark", "⌘W", detail: name) { AppActions.requestClose(active) },
                 command("Clear Scrollback", "eraser", "⌘K", detail: name) { active.clearScrollback() },
             ]
         }
-        all += codexCommands() + worktreeCommands() + layoutCommands() + contextCommands() + modelCommands() + reviewCommands()
-            + attentionCommands()
+        all += worktreeCommands() + layoutCommands() + contextCommands() + modelCommands() + reviewCommands()
+            + attentionCommands() + sortCommands() + voiceCommands()
         all += moduleCommands()
+        all += checkCommands()
         all += [
             command("Toggle Sidebar", "sidebar.left", "⌘B") { AppActions.toggleSidebar() },
             command("Bigger Text", "plus.magnifyingglass", "⌘=") { AppActions.adjustFontSize(1) },

@@ -12,6 +12,11 @@ let package = Package(
             name: "Conch",
             dependencies: [.product(name: "SwiftTerm", package: "SwiftTerm")],
             path: "Sources/Conch"
+        ),
+        // Keeps sessions running across Conch restarts. Bundled next to the Conch binary.
+        .executableTarget(
+            name: "ConchHolder",
+            path: "Sources/ConchHolder"
         )
     ]
 )

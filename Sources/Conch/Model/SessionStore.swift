@@ -29,10 +29,12 @@ struct ProjectSection: Identifiable {
     let groups: [SessionGroup]
 }
 
-/// `groups` is kept in sidebar order: the project sections, then the Older section. Groups that share a project root
-/// are contiguous within each part, so the sidebar's visual order, `groups` order and `allSessions` order are the same
-/// thing (Cmd+1...9, Ctrl+Tab, Cmd+J ties and neighbour selection on close all follow what the user sees).
-/// `projectOrder` keeps every group's place in its project, so a group leaving Older lands where it was.
+/// `groups` is kept in sidebar order: the project sections, then the Older section, each sorted by
+/// `settings.sidebarSort`. Groups that share a project root are contiguous within each part, so the sidebar's visual
+/// order, `groups` order and `allSessions` order are the same thing (Cmd+1...9, Ctrl+Tab, Cmd+J ties and neighbour
+/// selection on close all follow what the user sees).
+/// `projectOrder` is the order groups were opened in and keeps every group's place in its project, so a group
+/// leaving Older, or one that stops waiting, lands where it was.
 @MainActor
 final class SessionStore: ObservableObject {
     static let shared = SessionStore(settings: .shared)
@@ -63,6 +65,10 @@ final class SessionStore: ObservableObject {
     private var attentionObservers: [UUID: AnyCancellable] = [:]
     /// When each waiting session's attention reached its current rank. Orders `waitingSessions`.
     private var attentionRaised: [UUID: (rank: Int, at: Date)] = [:]
+    /// Under the Needs Attention sort, the best place the selected group had since it was selected. Looking at a
+    /// session clears its attention and typing into it sets it working, and without this the row would drop away
+    /// under the cursor. Kept until the selection moves on.
+    private var heldPlace: (groupID: UUID, tier: Int, at: Date)?
     private var lastJumpTargetID: UUID?
     private var cancellables: Set<AnyCancellable> = []
     private var saveTask: Task<Void, Never>?
@@ -124,6 +130,12 @@ final class SessionStore: ObservableObject {
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refreshOlder() }
+            .store(in: &cancellables)
+
+        settings.$sidebarSort
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.publishGroups(force: false) }
             .store(in: &cancellables)
     }
 
@@ -267,6 +279,7 @@ final class SessionStore: ObservableObject {
     /// No confirmation here, the UI layer confirms first.
     func close(_ session: TerminalSession) {
         attentionObservers.removeValue(forKey: session.id)?.cancel()
+        SessionSummaries.shared.clear(session.id)
         attentionRaised.removeValue(forKey: session.id)
         restoreQuietSessionIDs.remove(session.id)
         lastActiveTimes.removeValue(forKey: session.id)
@@ -497,8 +510,23 @@ final class SessionStore: ObservableObject {
         return true
     }
 
+    /// True when quitting should leave held programs running for the next launch.
+    var keepsSessionsRunning: Bool { settings.keepSessionsRunning && settings.restoreSessionsOnLaunch }
+
+    /// Ends the holders left from an earlier run whose sessions are not open now and are not waiting in
+    /// `unrestoredGroups` (a folder on a drive that is not mounted yet). Nothing could show them again. Called once
+    /// after restore at launch.
+    func stopOrphanedHolders() {
+        let waiting = Set(unrestoredGroups.flatMap { $0.sessions.map(\.id) })
+        let open = Set(allSessions.map(\.id))
+        for id in SessionHolder.runningIDs() where !open.contains(id) && !waiting.contains(id) {
+            SessionHolder.stop(id)
+        }
+    }
+
     /// Terminates every session. Called on quit after save().
-    func terminateAll() {
+    /// - endingPrograms: false leaves held sessions' programs running (see `keepsSessionsRunning`).
+    func terminateAll(endingPrograms: Bool = true) {
         isTerminating = true
         saveTask?.cancel()
         saveTask = nil
@@ -511,7 +539,7 @@ final class SessionStore: ObservableObject {
             session.onExit = nil
             session.onFocus = nil
             session.onUse = nil
-            session.terminate()
+            session.terminate(endingProgram: endingPrograms)
         }
         // The delayed SIGKILL in terminate() never runs once the app exits. Give jobs up to a second to leave, then
         // kill what remains so nothing outlives Conch holding a port.
@@ -562,6 +590,9 @@ final class SessionStore: ObservableObject {
         for group in projectOrder where group.id == previous || group.id == selectedGroupID {
             for session in group.sessions { lastActiveTimes[session.id] = time }
         }
+        // Runs before the new selection shows and clears its attention, so the place it holds is the one it has now.
+        heldPlace = nil
+        if let group = projectOrder.first(where: { $0.id == selectedGroupID }) { holdPlace(of: group) }
         refreshOlder()
     }
 
@@ -585,11 +616,88 @@ final class SessionStore: ObservableObject {
         }
         scheduleOlderCheck(at: nextCrossing)
         let moved = older != olderGroupIDs
-        guard moved || republish else { return }
         olderGroupIDs = older
-        groups = projectOrder.filter { !older.contains($0.id) } + projectOrder.filter { older.contains($0.id) }
+        publishGroups(force: moved || republish)
         // Keeps the saved last active times close to current when Conch does not quit cleanly.
         if moved { scheduleSave() }
+    }
+
+    // MARK: Sort
+
+    /// Publishes `groups` in sidebar order: the project sections, then the Older groups, each sorted. Without `force`
+    /// it publishes only when the order changed.
+    private func publishGroups(force: Bool) {
+        let time = now()
+        // The selected group keeps any better place it reaches, such as finishing while the app is in the background.
+        if let group = projectOrder.first(where: { $0.id == selectedGroupID }) { holdPlace(of: group) }
+        let ordered = sorted(projectOrder.filter { !olderGroupIDs.contains($0.id) }, at: time)
+            + sorted(projectOrder.filter { olderGroupIDs.contains($0.id) }, at: time)
+        guard force || ordered.map(\.id) != groups.map(\.id) else { return }
+        groups = ordered
+    }
+
+    /// `list`, which is in `projectOrder`, as `settings.sidebarSort` orders it. Groups that tie keep the order they
+    /// have in `list`. A project's groups stay together, and the project sits where its first group sorts.
+    private func sorted(_ list: [SessionGroup], at time: Date) -> [SessionGroup] {
+        let before: (SessionGroup, SessionGroup) -> Bool
+        switch settings.sidebarSort {
+        case .opened:
+            return list
+        case .attention:
+            let places = Dictionary(uniqueKeysWithValues: list.map { ($0.id, waitingPlace(of: $0)) })
+            before = { places[$0.id]! < places[$1.id]! }
+        case .recent:
+            // Everything used in the last minute ties, so sessions that are all printing do not keep trading places.
+            let cutoff = time.addingTimeInterval(-60)
+            let used = Dictionary(uniqueKeysWithValues: list.map { group in
+                let latest = group.id == selectedGroupID
+                    ? time : group.sessions.map { lastActive(of: $0, at: time) }.max() ?? time
+                return (group.id, latest >= cutoff ? Date.distantFuture : latest)
+            })
+            before = { used[$0.id]! > used[$1.id]! }
+        case .name:
+            let names = Dictionary(uniqueKeysWithValues: list.map { group in
+                (group.id, (project: project(of: group).name, session: group.sessions.first?.displayName ?? ""))
+            })
+            before = { left, right in
+                let (left, right) = (names[left.id]!, names[right.id]!)
+                let projects = left.project.localizedStandardCompare(right.project)
+                if projects != .orderedSame { return projects == .orderedAscending }
+                return left.session.localizedStandardCompare(right.session) == .orderedAscending
+            }
+        }
+        let ordered = list.enumerated()
+            .sorted { before($0.element, $1.element) || (!before($1.element, $0.element) && $0.offset < $1.offset) }
+            .map(\.element)
+        return sectionOrdered(ordered)
+    }
+
+    /// Where a group sorts under `.attention`: tier 0 with a pane waiting for input, 1 with one finished and not yet
+    /// seen, both by when it got there (the order Cmd+J jumps in), 2 with an assistant sitting idle at its prompt,
+    /// 3 otherwise (working, a plain shell, exited). The selected group never sorts below the place in `heldPlace`.
+    private func waitingPlace(of group: SessionGroup) -> (tier: Int, at: Date) {
+        let idleAssistant = group.sessions.contains {
+            $0.spec.kind != .shell && $0.activity == .idle && !restoreQuietSessionIDs.contains($0.id)
+        }
+        var place = (tier: idleAssistant ? 2 : 3, at: Date.distantFuture)
+        // A restored session replays its output while the quiet period runs, and that attention is cleared after it.
+        for session in group.sessions where session.attention.rank >= Attention.done.rank
+            && !restoreQuietSessionIDs.contains(session.id) {
+            let tier = session.attention.rank > Attention.done.rank ? 0 : 1
+            // Not recorded yet (the observer runs a turn later), so it is the newest.
+            let raised = attentionRaised[session.id]
+            let candidate = (tier: tier, at: raised?.rank == session.attention.rank ? raised!.at : .distantFuture)
+            if candidate < place { place = candidate }
+        }
+        if let held = heldPlace, held.groupID == group.id, (held.tier, held.at) < place {
+            place = (held.tier, held.at)
+        }
+        return place
+    }
+
+    private func holdPlace(of group: SessionGroup) {
+        let place = waitingPlace(of: group)
+        heldPlace = (group.id, place.tier, place.at)
     }
 
     private func scheduleOlderCheck(at date: Date?) {
@@ -610,6 +718,7 @@ final class SessionStore: ObservableObject {
     // MARK: Private
 
     private func wire(_ session: TerminalSession) {
+        session.usesHolder = keepsSessionsRunning && SessionHolder.isAvailable
         session.onAttention = { [weak self] session, attention in
             self?.notify(session, attention)
         }
@@ -621,6 +730,7 @@ final class SessionStore: ObservableObject {
         }
         lastActiveTimes[session.id] = now()
         applyAppearance(to: session)
+        KeepAwake.shared.watch(session)
 
         // Deferred a turn because @Published emits before the new value is stored, so attentionCount would be stale.
         attentionObservers[session.id] = session.$attention
@@ -630,8 +740,10 @@ final class SessionStore: ObservableObject {
                 guard let self else { return }
                 if attention == .none, let session {
                     Notifier.shared.clear(sessionID: session.id)
+                    SessionSummaries.shared.clear(session.id)
                 }
                 if let session { self.noteAttentionRaised(attention, sessionID: session.id) }
+                self.publishGroups(force: false)
                 Notifier.shared.updateDockBadge(count: self.attentionCount)
                 self.publishWaitingCount()
             }
@@ -664,21 +776,33 @@ final class SessionStore: ObservableObject {
         applyAppearanceToAll()
     }
 
+    /// Summarises the screen first (see SessionSummaries) and uses that as the body when it comes back in time.
     private func notify(_ session: TerminalSession, _ attention: Attention) {
-        let text: String
+        let fallback: String
+        let wanted: Bool
+        let moment: SessionSummaries.Moment
         switch attention {
         case .done:
-            guard settings.notifyWhenDone, !restoreQuietSessionIDs.contains(session.id) else { return }
-            text = "Finished"
+            guard !restoreQuietSessionIDs.contains(session.id) else { return }
+            wanted = settings.notifyWhenDone
+            fallback = "Finished"
+            moment = .finished
         case .needsInput(let message):
-            guard settings.notifyOnBell else { return }
+            wanted = settings.notifyOnBell
             let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            text = trimmed.isEmpty ? "Waiting for your input" : trimmed
+            fallback = trimmed.isEmpty ? "Waiting for your input" : trimmed
+            moment = .waiting
         case .none, .unread:
             return
         }
         let project = Self.sectionName(forRoot: projectRoot(for: session.spec.cwd))
-        Notifier.shared.post(title: session.displayName, body: "\(project): \(text)", sessionID: session.id)
+        Task { [weak session] in
+            guard let session else { return }
+            let summary = await SessionSummaries.shared.summarize(session, moment)
+            // Seen or closed while the summary was being written.
+            guard wanted, session.attention.rank >= Attention.done.rank else { return }
+            Notifier.shared.post(title: session.displayName, body: "\(project): \(summary ?? fallback)", sessionID: session.id)
+        }
     }
 
     private func sessionDidFocus(_ session: TerminalSession) {
@@ -715,6 +839,9 @@ final class SessionStore: ObservableObject {
             }
         }
         recomputeVisibility()
+        // Going idle or back to work, titles, last active times and the end of a restore's quiet period change the
+        // order without an event.
+        publishGroups(force: false)
     }
 
     func scheduleSave() {

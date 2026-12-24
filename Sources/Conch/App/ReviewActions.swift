@@ -12,7 +12,7 @@ enum ReviewActions {
         switch author.spec.kind {
         case .claude: return .codex
         case .codex: return .claude
-        case .shell, .cloud: return nil
+        case .shell, .cloud, .aider, .custom: return nil
         }
     }
 
@@ -194,7 +194,7 @@ final class ReviewLoop {
         case .codex:
             // Codex's prompt is not read from the screen, so typing waits until nothing was typed since the request.
             return author.activity == .idle && author.foregroundProcess != nil && (author.lastInputAt ?? .distantPast) < requested
-        case .shell, .cloud:
+        case .shell, .cloud, .aider, .custom:
             return false
         }
     }

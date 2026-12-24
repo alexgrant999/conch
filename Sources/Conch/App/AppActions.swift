@@ -15,9 +15,13 @@ enum AppActions {
         store.newShell(split: split)
     }
 
-    static func newClaude(split: Bool = false) {
+    static func newAssistant(_ assistant: CodingAssistant? = nil, in directory: String? = nil, split: Bool = false) {
+        guard let spec = store.assistantSpec(assistant ?? store.settings.defaultAssistant, in: directory) else {
+            showError("Set a custom CLI command", detail: "Enter the command in Settings → Coding assistants.")
+            return
+        }
         showMainWindow()
-        store.newClaude(split: split)
+        store.newSession(spec, splitInto: split ? store.selectedGroupID : nil)
     }
 
     static func newTerminal(in dir: String) {
@@ -25,25 +29,36 @@ enum AppActions {
         store.newShell(in: dir)
     }
 
-    static func newClaude(in dir: String) {
-        showMainWindow()
-        store.newClaude(in: dir)
+    static func openFolder(at url: URL, with assistant: CodingAssistant? = nil) {
+        var isDirectory: ObjCBool = false
+        guard url.isFileURL, FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return }
+        newAssistant(assistant, in: url.path)
     }
 
-    /// NSOpenPanel for a folder, then a new Claude session there.
     static func openFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.prompt = "Start Claude"
-        panel.message = "Choose a folder to start a Claude session in."
+        panel.prompt = "Open"
+        panel.message = "Choose a working folder for the new session."
         panel.directoryURL = URL(fileURLWithPath: store.defaultDirectory(), isDirectory: true)
+        let picker = NSPopUpButton()
+        let assistants = CodingAssistant.allCases
+        picker.addItems(withTitles: assistants.map(\.name))
+        picker.selectItem(withTitle: store.settings.defaultAssistant.name)
+        picker.setAccessibilityLabel("Coding assistant")
+        let accessory = NSStackView(views: [NSTextField(labelWithString: "Open with"), picker])
+        accessory.orientation = .horizontal
+        accessory.setFrameSize(accessory.fittingSize)
+        panel.accessoryView = accessory
+        panel.isAccessoryViewDisclosed = true
 
         let open: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else { return }
-            newClaude(in: url.path)
+            openFolder(at: url, with: assistants[picker.indexOfSelectedItem])
         }
         if let window = mainWindow, window.isVisible, window.attachedSheet == nil {
             panel.beginSheetModal(for: window, completionHandler: open)
@@ -115,19 +130,15 @@ enum AppActions {
         ConchEditorLauncher.shared.open(path.expandingTilde)
     }
 
-    /// The Claude conversation id a session is on now: the one Claude Code last reported (it changes after /clear or
-    /// /resume), else the one the session was started with. nil for terminals.
-    static func claudeSessionID(of session: TerminalSession) -> String? {
+    /// Claude reports its current id after /clear or /resume. Codex records its id after the session starts.
+    static func conversationID(of session: TerminalSession) -> String? {
+        if session.spec.kind == .codex { return session.spec.codex?.sessionID }
         guard session.spec.kind == .claude else { return nil }
         return (session.context?.claudeSessionID ?? session.spec.claude?.sessionID)?.uuidString.lowercased()
     }
 
-    /// Copies the session's Claude conversation id, to paste into another session. Says so, since nothing else shows.
     static func copySessionID(_ session: TerminalSession) {
-        guard let id = claudeSessionID(of: session) else {
-            Toast.show("Only Claude sessions have a session ID")
-            return
-        }
+        guard let id = conversationID(of: session) else { return }
         copyToPasteboard(id)
         Toast.show("Copied session ID \(id.prefix(8))…")
     }

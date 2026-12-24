@@ -32,7 +32,7 @@ extension SmokeTest {
         let id = spec.claude?.sessionID.uuidString.lowercased() ?? ""
         // No transcript exists for this id, so restoring takes the not-resuming path (the no-transcript case).
         func restoredArgv() -> [String] {
-            LaunchCommand.claudeArgv(for: spec, displayName: "Smoke", restoring: true) ?? []
+            LaunchCommand.agentArgv(for: spec, sessionID: UUID(), displayName: "Smoke", restoring: true) ?? []
         }
 
         // Repository detection, from the root, a subfolder, and outside git.
@@ -50,7 +50,7 @@ extension SmokeTest {
         }
 
         // New session, no worktree yet: --worktree right after --session-id, starts in the repository.
-        let fresh = LaunchCommand.claudeArgv(for: spec, displayName: "Smoke", restoring: false) ?? []
+        let fresh = LaunchCommand.agentArgv(for: spec, sessionID: UUID(), displayName: "Smoke", restoring: false) ?? []
         if Array(fresh.prefix(5)) != ["claude", "--session-id", id, "--worktree=\(name)", "--remote-control=Smoke"] {
             failures.append("new worktree session argv: \(fresh)")
         }
@@ -63,7 +63,7 @@ extension SmokeTest {
         }
         var plain = LaunchSpec.claude(repo, remoteControl: false)
         plain.claude?.worktree = "  "
-        if (LaunchCommand.claudeArgv(for: plain, displayName: "Smoke", restoring: false) ?? []).contains(where: { $0.hasPrefix("--worktree") }) {
+        if (LaunchCommand.agentArgv(for: plain, sessionID: UUID(), displayName: "Smoke", restoring: false) ?? []).contains(where: { $0.hasPrefix("--worktree") }) {
             failures.append("a blank worktree name still added --worktree")
         }
 
@@ -175,7 +175,7 @@ extension SmokeTest {
         }
         var spec = LaunchSpec.claude(separate, remoteControl: false)
         spec.claude?.worktree = "smoke-odd"
-        if (LaunchCommand.claudeArgv(for: spec, displayName: "Smoke", restoring: true) ?? []).contains(where: { $0.hasPrefix("--worktree") }) {
+        if (LaunchCommand.agentArgv(for: spec, sessionID: UUID(), displayName: "Smoke", restoring: true) ?? []).contains(where: { $0.hasPrefix("--worktree") }) {
             failures.append("a checkout with unreadable refs got --worktree although the branch cannot be checked")
         }
 

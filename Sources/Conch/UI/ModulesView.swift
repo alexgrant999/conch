@@ -241,12 +241,12 @@ private struct ModuleDetailView: View {
     @ViewBuilder
     private var fileButtons: some View {
         Button {
-            ModuleActions.openInClaude(module)
+            ModuleActions.openInAssistant(module)
         } label: {
-            Label("Open in Claude", systemImage: "sparkle")
+            Label("Open in Assistant", systemImage: "terminal")
         }
         .fixedSize()
-        .help("New Claude session in \(module.path.abbreviatingHome)")
+        .help("Start the default assistant in \(module.path.abbreviatingHome)")
 
         Button("Open README") { ModuleActions.openReadme(module) }
             .fixedSize()

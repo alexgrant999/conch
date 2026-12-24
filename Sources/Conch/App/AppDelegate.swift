@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var store: SessionStore { SessionStore.shared }
     private var smokeTest: SmokeTest?
     private var keyMonitor: Any?
+    private var pendingFolderURLs: [URL] = []
 
     override init() {
         super.init()
@@ -40,6 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
 
         let windowController = MainWindowController(store: store)
+        if smokeResultPath == nil {
+            store.restore()
+            store.stopOrphanedHolders()
+        }
         self.windowController = windowController
 
         if let smokeResultPath {
@@ -50,17 +55,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return
         }
 
-        // Nothing restored leaves the groups empty, and the container shows the empty state.
-        store.restore()
         startAttentionStatusItem()
+        KeepAwake.shared.start(settings: store.settings)
         startContextMonitor()
         CodexSessionTracker.shared.start()
+        startChecks()
         windowController.showMainWindow()
+        for url in pendingFolderURLs { AppActions.openFolder(at: url) }
+        pendingFolderURLs.removeAll()
+        RemoteOpen.start(store: store)
+        VoiceControl.shared.registerShortcuts()
     }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        // Launch Services can deliver folders before the saved sessions and their selection have been restored.
+        guard windowController != nil else {
+            pendingFolderURLs.append(contentsOf: urls)
+            return
+        }
+        for url in urls { AppActions.openFolder(at: url) }
+    }
+
+    /// Set by Quit and End Sessions: this quit ends held programs instead of leaving them running.
+    private var endSessionsOnQuit = false
+
+    @objc private func quitAndEndSessions(_ sender: Any?) {
+        endSessionsOnQuit = true
+        NSApp.terminate(sender)
+        // Cancelled at the confirmation, so the next plain Quit keeps sessions again.
+        endSessionsOnQuit = false
+    }
+
+    private var quitEndsPrograms: Bool { endSessionsOnQuit || !store.keepsSessionsRunning }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard smokeTest == nil else { return .terminateNow }
-        let running = store.allSessions.filter(\.hasRunningChild)
+        // Held programs carry on, so only unheld ones would end.
+        let running = store.allSessions.filter { $0.hasRunningChild && (quitEndsPrograms || !$0.isHeld) }
         guard !running.isEmpty else { return .terminateNow }
 
         running.forEach { $0.refreshProcessInfo() }
@@ -101,8 +132,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationWillTerminate(_ notification: Notification) {
         guard smokeTest == nil else { return }
+        VoiceControl.shared.end()
         store.save()
-        store.terminateAll()
+        store.terminateAll(endingPrograms: quitEndsPrograms)
     }
 
     /// Dock click with the window hidden brings it back.
@@ -181,22 +213,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(item("Show All", #selector(NSApplication.unhideAllApplications(_:)), target: .application))
         menu.addItem(.separator())
         menu.addItem(item("Quit \(name)", #selector(NSApplication.terminate(_:)), "q", target: .application))
+        menu.addItem(item("Quit and End Sessions", #selector(quitAndEndSessions(_:)), "q", [.command, .option]))
         return menu
     }
 
     private func sessionMenu() -> NSMenu {
         let menu = NSMenu(title: "Session")
-        menu.addItem(item("New Claude Session", #selector(newClaudeSession(_:)), "n"))
+        menu.addItem(item("New Assistant Session", #selector(newAssistantSession(_:)), "n"))
+        menu.addItem(assistantSubmenu(split: false))
         menu.addItem(item("New Terminal", #selector(newTerminal(_:)), "t"))
         menu.addItem(item("New Web Session", #selector(newWebSession(_:)), "N"))
         addWorktreeMenuItems(to: menu)
-        addCodexMenuItems(to: menu)
+        addPhoneLauncherMenuItem(to: menu)
         menu.addItem(.separator())
         menu.addItem(item("Open Folder…", #selector(openFolder(_:)), "o"))
         menu.addItem(item("Quick Open", #selector(quickOpen(_:)), "p"))
         menu.addItem(.separator())
         menu.addItem(item("Split Right with Terminal", #selector(splitRightTerminal(_:)), "d"))
-        menu.addItem(item("Split Right with Claude", #selector(splitRightClaude(_:)), "D"))
+        menu.addItem(item("Split Right with Assistant", #selector(splitRightAssistant(_:)), "D"))
+        menu.addItem(assistantSubmenu(split: true))
         menu.addItem(.separator())
         menu.addItem(item("Rename", #selector(renameSession(_:)), "R"))
         menu.addItem(item("Close", #selector(closeSession(_:)), "w"))
@@ -212,6 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         addContextMenuItems(to: menu)
         addModelMenuItems(to: menu)
         addReviewMenuItems(to: menu)
+        addVoiceMenuItems(to: menu)
         return menu
     }
 
@@ -240,6 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func viewMenu() -> NSMenu {
         let menu = NSMenu(title: "View")
         menu.addItem(item("Toggle Sidebar", #selector(toggleSidebarMenu(_:)), "b"))
+        addSortMenuItems(to: menu)
         menu.addItem(item("Command Palette", #selector(showCommandPalette(_:)), "P"))
         menu.addItem(item("Keyboard Shortcuts", #selector(showShortcuts(_:)), "/"))
         menu.addItem(.separator())
@@ -262,6 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(item("Previous Pane", #selector(previousPane(_:)), Self.functionKey(NSLeftArrowFunctionKey), [.command, .option]))
         addAttentionMenuItems(to: menu)
         addModulesMenuItems(to: menu)
+        addChecksMenuItems(to: menu)
         menu.addItem(.separator())
         for index in 0..<9 {
             menu.addItem(item("Session \(index + 1)", #selector(selectSessionByIndex(_:)), "\(index + 1)", tag: index))
@@ -316,11 +354,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(terminalFind(_:)):
             guard otherKeyWindow() == nil, hasActive, let view = store.activeSession?.view else { return false }
             return view.validateUserInterfaceItem(menuItem)
-        case #selector(splitRightTerminal(_:)), #selector(splitRightClaude(_:)),
+        case #selector(splitRightTerminal(_:)), #selector(splitRightAssistant(_:)), #selector(splitWithAssistant(_:)),
              #selector(renameSession(_:)), #selector(clearScrollback(_:)),
              #selector(revealInFinder(_:)), #selector(openInEditor(_:)), #selector(copyPath(_:)),
-             #selector(openProjectFolder(_:)), #selector(copySessionID(_:)):
+             #selector(openProjectFolder(_:)):
             return hasActive
+        case #selector(copySessionID(_:)):
+            return windowShown && store.activeSession.flatMap(AppActions.conversationID(of:)) != nil
         case #selector(closeSession(_:)):
             return otherKeyWindow() != nil || hasActive
         case #selector(nextSession(_:)), #selector(previousSession(_:)):
@@ -346,13 +386,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func showSettings(_ sender: Any?) { AppActions.showSettings() }
-    @objc private func newClaudeSession(_ sender: Any?) { AppActions.newClaude() }
+    @objc private func newAssistantSession(_ sender: Any?) { AppActions.newAssistant() }
     @objc private func newTerminal(_ sender: Any?) { AppActions.newTerminal() }
     @objc private func newWebSession(_ sender: Any?) { AppActions.showNewCloudSession() }
     @objc private func openFolder(_ sender: Any?) { AppActions.openFolder() }
     @objc private func quickOpen(_ sender: Any?) { AppActions.showQuickOpen() }
     @objc private func splitRightTerminal(_ sender: Any?) { AppActions.newTerminal(split: true) }
-    @objc private func splitRightClaude(_ sender: Any?) { AppActions.newClaude(split: true) }
+    @objc private func splitRightAssistant(_ sender: Any?) { AppActions.newAssistant(split: true) }
+
+    private func assistantSubmenu(split: Bool) -> NSMenuItem {
+        let menu = NSMenu(title: split ? "Split Right Using" : "New Session With")
+        let action = split ? #selector(splitWithAssistant(_:)) : #selector(newWithAssistant(_:))
+        for assistant in CodingAssistant.allCases {
+            let entry = item(assistant.name, action)
+            entry.representedObject = assistant.rawValue
+            menu.addItem(entry)
+        }
+        return submenuItem(menu)
+    }
+
+    @objc private func newWithAssistant(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let assistant = CodingAssistant(rawValue: raw) else { return }
+        AppActions.newAssistant(assistant)
+    }
+
+    @objc private func splitWithAssistant(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let assistant = CodingAssistant(rawValue: raw) else { return }
+        AppActions.newAssistant(assistant, split: true)
+    }
 
     @objc private func renameSession(_ sender: Any?) {
         guard let session = store.activeSession else { return }

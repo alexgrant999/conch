@@ -27,6 +27,14 @@ final class TerminalSession: ObservableObject, Identifiable {
     @Published var modelName: String?
     /// When the user last typed or pasted into the session. nil until then.
     private(set) var lastInputAt: Date?
+    /// Set by the store before `start()`: run the program in a SessionHolder so it outlives Conch.
+    var usesHolder = false
+    /// True once started in a holder. The pane's own process is then `ConchHolder attach`, and process info comes
+    /// from the program's pid as the holder reports it.
+    private(set) var isHeld = false
+    /// True when `start()` attached to a holder that was already running (Conch was restarted).
+    private(set) var reattached = false
+    private var heldPid: pid_t?
 
     /// Fired when attention escalates to `.done` or `.needsInput` while not visible. The store routes it to Notifier.
     var onAttention: ((TerminalSession, Attention) -> Void)?
@@ -114,18 +122,34 @@ final class TerminalSession: ObservableObject, Identifiable {
         case .shell: return Self.shellName
         case .claude: return "Claude"
         case .cloud: return "Web session"
-        case .codex: return "Codex"
+        case .codex: return spec.codex?.extraArgs.contains("--oss") == true ? "Codex (Ollama)" : "Codex"
+        case .aider: return "Aider"
+        case .custom: return "Custom CLI"
         }
     }
 
     /// True when a process other than the shell owns the terminal's foreground process group.
     var hasRunningChild: Bool {
-        guard phase == .running, let process = view.process else { return false }
-        let shellPid = process.shellPid
-        guard shellPid > 0, let group = ProcessInspector.foregroundProcessGroup(ptyFD: process.childfd) else {
+        guard phase == .running, let shellPid = rootPid, let group = foregroundGroup(of: shellPid) else {
             return false
         }
         return group != shellPid
+    }
+
+    /// The shell (or agent) at the root of the session: the pane's own child, or for a held session the program
+    /// the holder runs.
+    private var rootPid: pid_t? {
+        guard let process = view.process else { return nil }
+        guard isHeld else { return process.shellPid > 0 ? process.shellPid : nil }
+        if let heldPid, kill(heldPid, 0) == 0 { return heldPid }
+        heldPid = SessionHolder.programPid(id)
+        return heldPid
+    }
+
+    private func foregroundGroup(of root: pid_t) -> pid_t? {
+        if isHeld { return ProcessInspector.terminalForegroundGroup(of: root) }
+        guard let fd = view.process?.childfd else { return nil }
+        return ProcessInspector.foregroundProcessGroup(ptyFD: fd)
     }
 
     /// Spawns the process. Idempotent: a second call does nothing.
@@ -141,11 +165,19 @@ final class TerminalSession: ObservableObject, Identifiable {
             }
         }
 
-        let plan = LaunchCommand.plan(for: spec,
+        var plan = LaunchCommand.plan(for: spec,
                                       sessionID: id,
                                       displayName: remoteControlName,
                                       startDirectory: currentDirectory,
                                       restoring: restoring)
+        if usesHolder {
+            let attaching = SessionHolder.isRunning(id)
+            if let held = SessionHolder.wrap(plan, id: id, attaching: attaching) {
+                plan = held
+                isHeld = true
+                reattached = attaching
+            }
+        }
         if let banner = plan.banner {
             view.feed(text: banner)
         }
@@ -168,7 +200,9 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
 
     /// Hangs up the process group and terminates the child. Safe to call twice.
-    func terminate() {
+    /// - endingProgram: false for a held session on quit: only the pane's attach process ends and the holder keeps
+    ///   the program running for the next launch. Unheld sessions always end.
+    func terminate(endingProgram: Bool = true) {
         guard phase != .terminated else { return }
         let wasRunning = phase == .running
         phase = .terminated
@@ -177,7 +211,12 @@ final class TerminalSession: ObservableObject, Identifiable {
         oscObservation = nil
         view.setProcessOutputHandler(nil)
 
-        if wasRunning, let process = view.process {
+        if wasRunning, isHeld, let process = view.process {
+            // The holder hangs up the program and kills what is left after 2 s, even once Conch has exited.
+            if endingProgram { SessionHolder.stop(id) }
+            if process.shellPid > 0 { killpg(process.shellPid, SIGHUP) }
+            process.terminate()
+        } else if wasRunning, let process = view.process {
             let shellPid = process.shellPid
             if shellPid > 0 {
                 // SIGHUP is what a closing terminal sends. Claude Code and shells exit cleanly on it, and the shell
@@ -218,9 +257,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     /// Re-reads cwd and foreground process via libproc. The store calls this on a ~2 s timer and before saving.
     func refreshProcessInfo() {
-        guard phase == .running, let process = view.process else { return }
-        let shellPid = process.shellPid
-        guard shellPid > 0 else { return }
+        guard phase == .running, let shellPid = rootPid else { return }
         // libproc reports the physical path. Keep the current value (spec.cwd or an OSC 7 path, as the user typed
         // it) while it names the same directory, else take libproc's in Foundation's form (/tmp, not /private/tmp).
         if let physical = ProcessInspector.currentDirectory(of: shellPid),
@@ -356,11 +393,11 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// One tcgetpgrp per call, plus proc_name while a job runs: the name can change after the group appears,
     /// because the forked shell child only becomes "sleep" once it execs.
     private func updateForegroundProcess() {
-        guard let process = view.process else { return }
-        let shellPid = process.shellPid
-        let group = shellPid > 0 ? ProcessInspector.foregroundProcessGroup(ptyFD: process.childfd) : nil
+        guard view.process != nil else { return }
+        let shellPid = rootPid
+        let group = shellPid.flatMap(foregroundGroup(of:))
         var name: String?
-        if let group, group != shellPid {
+        if let group, let shellPid, group != shellPid {
             name = ProcessInspector.processName(of: group)
         }
         if foregroundProcess != name { foregroundProcess = name }

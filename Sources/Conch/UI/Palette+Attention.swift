@@ -11,6 +11,9 @@ extension PaletteModel {
             PaletteItem(id: "cmd:Jump to Next Waiting", symbol: count > 0 ? "bell.badge" : "bell",
                         title: "Jump to Next Waiting", detail: count > 0 ? "\(count) waiting" : "Nothing waiting",
                         hint: "⌘J", primary: { AttentionJump.next(store: store) }),
+            PaletteItem(id: "cmd:Catch Up", symbol: "text.line.first.and.arrowtriangle.forward",
+                        title: "Catch Up", detail: "What each session did while you were away",
+                        hint: "⇧⌘J", primary: { CatchUp.show(store: store) }),
         ]
     }
 }

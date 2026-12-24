@@ -11,6 +11,8 @@ enum SessionGlyph {
         case .claude: return "sparkle"
         case .cloud: return "cloud"
         case .codex: return "hexagon"
+        case .aider: return "hammer"
+        case .custom: return "terminal"
         }
     }
 
@@ -20,7 +22,7 @@ enum SessionGlyph {
         switch kind {
         case .claude: return claudeOrange
         case .codex: return codexGreen
-        case .shell, .cloud: return .secondary
+        case .shell, .cloud, .aider, .custom: return .secondary
         }
     }
 }

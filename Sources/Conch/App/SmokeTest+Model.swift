@@ -10,12 +10,12 @@ extension SmokeTest {
 
         // Launch: --model=<model> on new and resumed launches alike, nothing without a model or for a shell.
         var spec = LaunchSpec.claude(directory, remoteControl: false)
-        if (LaunchCommand.claudeArgv(for: spec, displayName: "Smoke", restoring: false) ?? []).contains(where: { $0.hasPrefix("--model") }) {
+        if (LaunchCommand.agentArgv(for: spec, sessionID: UUID(), displayName: "Smoke", restoring: false) ?? []).contains(where: { $0.hasPrefix("--model") }) {
             failures.append("a session without a model got --model")
         }
         spec.claude?.model = "opus"
         for restoring in [false, true] {
-            let argv = LaunchCommand.claudeArgv(for: spec, displayName: "Smoke", restoring: restoring) ?? []
+            let argv = LaunchCommand.agentArgv(for: spec, sessionID: UUID(), displayName: "Smoke", restoring: restoring) ?? []
             if !argv.contains("--model=opus") { failures.append("argv lacks --model=opus (restoring \(restoring)): \(argv)") }
         }
         if !LaunchCommand.modelArguments(for: ClaudeOptions(model: "  ")).isEmpty { failures.append("a blank model got --model") }

@@ -5,7 +5,7 @@ import Foundation
 enum ConchInfo {
     static let appName = "Conch"
     static let bundleID = "com.alexgrant.conch"
-    static let version = "0.3.0"
+    static let version = "0.4.0"
     /// A test run (CONCH_STATE_PATH set). It stays in the background, with no Dock icon and never activated, so a
     /// smoke test or a builder's throwaway instance never takes focus from the app in use.
     static let isIsolated = !(ProcessInfo.processInfo.environment["CONCH_STATE_PATH"] ?? "").isEmpty
@@ -21,6 +21,8 @@ enum SessionKind: String, Codable, CaseIterable {
     case cloud
     /// OpenAI's Codex CLI. Resumes with `codex resume <id>` once Codex has recorded the session.
     case codex
+    case aider
+    case custom
 }
 
 struct ClaudeOptions: Codable, Equatable {
@@ -59,11 +61,13 @@ struct LaunchSpec: Codable, Equatable {
     var cwd: String
     /// Required for `.claude` and `.cloud`, nil for `.shell`.
     var claude: ClaudeOptions?
-    /// `.shell` only: a command run in the login shell when the pane starts and again on every restore (for
+    /// Shell and custom CLI panes run this in the login shell on launch and restore (for
     /// example `npm run dev`). The pane drops into a plain shell when it exits. nil runs a bare shell.
     var command: String? = nil
     /// Required for `.codex`, nil for the other kinds.
     var codex: CodexOptions? = nil
+    /// The Ollama model tag for an Aider pane.
+    var aiderModel: String? = nil
 
     static func shell(_ cwd: String) -> LaunchSpec {
         LaunchSpec(kind: .shell, cwd: cwd, claude: nil)

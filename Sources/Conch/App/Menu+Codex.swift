@@ -3,13 +3,6 @@ import AppKit
 // Owner: codex builder (feature/codex).
 
 extension AppDelegate {
-    /// New Codex Session, for the Session menu's new-session group.
-    func addCodexMenuItems(to menu: NSMenu) {
-        let item = NSMenuItem(title: "New Codex Session", action: #selector(CodexMenuTarget.newCodex(_:)), keyEquivalent: "")
-        item.target = CodexMenuTarget.shared
-        menu.addItem(item)
-    }
-
     /// Ask Codex to Review on a Claude session, Ask Claude to Review on a Codex session.
     func addReviewMenuItems(to menu: NSMenu) {
         let item = NSMenuItem(title: "Ask Codex to Review", action: #selector(CodexMenuTarget.requestReview(_:)), keyEquivalent: "")
@@ -31,11 +24,6 @@ final class CodexMenuTarget: NSObject, NSMenuItemValidation {
             return session.map(ReviewActions.canRequest) ?? false
         }
         return true
-    }
-
-    @objc func newCodex(_ sender: Any?) {
-        AppActions.showMainWindow()
-        SessionStore.shared.newCodex()
     }
 
     @objc func requestReview(_ sender: Any?) {

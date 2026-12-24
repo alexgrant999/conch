@@ -9,17 +9,24 @@ struct EmptyStateView: View {
             VStack(spacing: 6) {
                 Text(ConchInfo.appName)
                     .font(.system(size: 28, weight: .semibold))
-                Text("Run Claude Code and terminals side by side")
+                Text("Run coding assistants and terminals side by side")
                     .foregroundStyle(.secondary)
             }
 
             VStack(spacing: 8) {
                 Button {
-                    AppActions.newClaude()
+                    AppActions.openFolder()
                 } label: {
-                    actionLabel("New Claude Session", symbol: "sparkle", shortcut: "⌘N")
+                    actionLabel("Open Folder…", symbol: "folder", shortcut: "⌘O")
                 }
                 .buttonStyle(.borderedProminent)
+
+                Button {
+                    AppActions.newAssistant()
+                } label: {
+                    actionLabel("New Assistant Session", symbol: "plus", shortcut: "⌘N")
+                }
+                .buttonStyle(.bordered)
 
                 Button {
                     AppActions.newTerminal()
@@ -66,14 +73,14 @@ private struct RecentDirectoryLinks: View {
                     .foregroundStyle(.secondary)
                 ForEach(Array(recents), id: \.self) { path in
                     Button {
-                        AppActions.newClaude(in: path)
+                        AppActions.newAssistant(in: path)
                     } label: {
                         Label(path.abbreviatingHome, systemImage: "folder")
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                     .buttonStyle(.link)
-                    .help("New Claude session in \(path.abbreviatingHome)")
+                    .help("Open in \(settings.defaultAssistant.name)")
                 }
             }
             .frame(width: 280, alignment: .leading)

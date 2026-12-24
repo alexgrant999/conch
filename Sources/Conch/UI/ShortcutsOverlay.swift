@@ -86,6 +86,8 @@ enum ShortcutsOverlay {
             ShortcutEntry(keys: "⌃⇥", title: "Next session"),
             ShortcutEntry(keys: "⌃⇧⇥", title: "Previous session"),
             ShortcutEntry(keys: "⇧↩", title: "New line in Claude's prompt"),
+            ShortcutEntry(keys: VoiceControl.Mode.controlling.shortcut, title: "Voice control, in any app"),
+            ShortcutEntry(keys: VoiceControl.Mode.dictating.shortcut, title: "Dictate, in any app"),
         ]))
         return result
     }

@@ -25,6 +25,17 @@ enum ProcessInspector {
         return group > 0 ? group : nil
     }
 
+    /// Foreground process group of the terminal `pid` controls (proc_bsdinfo e_tpgid). For held sessions, where
+    /// Conch has no fd for the program's pty, only its pid.
+    static func terminalForegroundGroup(of pid: pid_t) -> pid_t? {
+        guard pid > 0 else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        let group = pid_t(bitPattern: info.e_tpgid)
+        return group > 0 ? group : nil
+    }
+
     /// Symlink-free absolute path (realpath), nil when it does not exist. Unlike Foundation's
     /// resolvingSymlinksInPath it keeps the /private prefix, which is what libproc and Claude Code report.
     static func physicalPath(_ path: String) -> String? {

@@ -104,6 +104,39 @@ extension SmokeTest {
         record(name, failures.isEmpty, failures.isEmpty
                ? "3 of 9 transcripts listed newest first (custom title, latest AI title from the wide tail, 60-char prompt title; missing folder, headless, commands-only, subagent, stray and duplicate left out), detail \"\(recent.last?.detail ?? "")\", \(timing)"
                : failures.joined(separator: "; "))
+        checkFolderFirst(directory: directory, conversations: list, loginID: ids.older)
+    }
+
+    /// A project's name puts its folder first, above conversations from that folder, also when the project scan
+    /// lands after the typing. A highlight the user moved stays put, and a better title match stays first.
+    private func checkFolderFirst(directory: String, conversations: [ConversationSummary], loginID: UUID) {
+        var failures: [String] = []
+        let folder = ProjectEntry(path: directory, name: directory.lastPathComponentOrSelf, detail: "smoke")
+        let folderID = "dir:\(directory)"
+        let model = PaletteModel(mode: .quickOpen, store: store, projects: [])
+        model.conversations = conversations
+        model.query = folder.name
+        model.projects = [folder]
+        func highlightedID() -> String {
+            model.items.indices.contains(model.highlighted) ? model.items[model.highlighted].id : "none"
+        }
+        if model.items.first?.id != folderID || highlightedID() != folderID {
+            failures.append("top \(model.items.first?.id ?? "none"), highlighted \(highlightedID()), expected the folder")
+        }
+        if !model.items.contains(where: { $0.id.hasPrefix("conversation:") }) {
+            failures.append("conversations from the folder left the list")
+        }
+        model.highlighted = 1
+        let moved = highlightedID()
+        model.projects = [folder]
+        if highlightedID() != moved { failures.append("a moved highlight jumped to \(highlightedID())") }
+        model.query = "login"
+        if model.items.first?.id != "conversation:\(loginID.uuidString)" {
+            failures.append("query login put \(model.items.first?.id ?? "none") first")
+        }
+        record("11b quick open folder first", failures.isEmpty,
+               failures.isEmpty ? "the folder led its conversations, after a late scan too, and a title match still won"
+                                : failures.joined(separator: "; "))
     }
 
     private func recentConversations() async -> [ConversationSummary] {

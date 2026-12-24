@@ -17,6 +17,8 @@ mkdir -p "$BUILD_DIR"
 rm -rf "${APP:?}"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/Conch" "$APP/Contents/MacOS/Conch"
+# Keeps sessions running when Conch quits (Sources/ConchHolder). Conch looks for it next to its own binary.
+cp "$BIN_DIR/ConchHolder" "$APP/Contents/MacOS/ConchHolder"
 
 ICNS="$BUILD_DIR/AppIcon.icns"
 if [[ ! -f "$ICNS" || scripts/make-icon.swift -nt "$ICNS" ]]; then
@@ -44,6 +46,13 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleExecutable</key><string>Conch</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleDocumentTypes</key>
+  <array><dict>
+    <key>CFBundleTypeName</key><string>Folder</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array><string>public.folder</string></array>
+  </dict></array>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -58,7 +67,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>NSRemovableVolumesUsageDescription</key><string>Commands you run in Conch can read removable drives.</string>
   <key>NSNetworkVolumesUsageDescription</key><string>Commands you run in Conch can read network drives.</string>
   <key>NSAppleEventsUsageDescription</key><string>Commands you run in Conch can control other apps.</string>
-  <key>NSMicrophoneUsageDescription</key><string>Commands you run in Conch, such as Claude Code voice dictation, can use the microphone.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Conch listens for dictation and voice control while you have them on. Commands you run in Conch, such as Claude Code, can use the microphone too.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Conch turns what you say into text on this Mac.</string>
   <key>NSCameraUsageDescription</key><string>Commands you run in Conch can use the camera.</string>
 </dict>
 </plist>
@@ -67,14 +77,19 @@ EOF
 # A real signing identity keeps macOS privacy grants (Documents, Desktop) across rebuilds. Ad-hoc is the fallback.
 # CONCH_SIGN_IDENTITY (set by scripts/release.sh to a Developer ID) signs for distribution instead: hardened runtime,
 # secure timestamp and entitlements, which notarization requires.
+# Nested code is signed before the bundle that seals it.
+HELPER="$APP/Contents/MacOS/ConchHolder"
 if [[ -n "${CONCH_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --options runtime --timestamp --entitlements scripts/Conch.entitlements --sign "$CONCH_SIGN_IDENTITY" "$HELPER"
   codesign --force --options runtime --timestamp --entitlements scripts/Conch.entitlements --sign "$CONCH_SIGN_IDENTITY" "$APP"
   echo "Signed for distribution with $CONCH_SIGN_IDENTITY"
 else
   IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)
-  if [[ -n "$IDENTITY" ]] && codesign --force --sign "$IDENTITY" "$APP" 2>/dev/null; then
+  if [[ -n "$IDENTITY" ]] && codesign --force --sign "$IDENTITY" "$HELPER" 2>/dev/null \
+      && codesign --force --sign "$IDENTITY" "$APP" 2>/dev/null; then
     echo "Signed with $IDENTITY"
   else
+    codesign --force --sign - "$HELPER"
     codesign --force --sign - "$APP"
     echo "Signed ad-hoc"
   fi

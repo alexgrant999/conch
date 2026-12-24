@@ -11,6 +11,10 @@ final class Notifier: NSObject {
     /// Called with the session id when the user clicks a notification. The app delegate wires this to
     /// SessionStore.select and activates the app.
     var onActivateSession: ((UUID) -> Void)?
+    /// Called with a check's slug and run id when the user clicks a check notification.
+    var onActivateCheckRun: ((String, String) -> Void)?
+
+    nonisolated private static let checkPrefix = "check:"
 
     private var lastBadgeLabel: String?
 
@@ -49,6 +53,22 @@ final class Notifier: NSObject {
         }
     }
 
+    /// A finished check run. One notification per check: a newer run replaces the older one.
+    func postCheck(title: String, body: String, slug: String, runID: String) {
+        guard let center else { return }
+        let identifier = Self.checkPrefix + slug
+        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.threadIdentifier = identifier
+        content.userInfo = ["checkRun": runID]
+        center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { @Sendable error in
+            if let error { NSLog("Conch: could not post notification: %@", error.localizedDescription) }
+        }
+    }
+
     /// Removes delivered notifications for the session (called when it is seen).
     func clear(sessionID: UUID) {
         guard let center else { return }
@@ -81,9 +101,18 @@ extension Notifier: UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let sessionID = response.actionIdentifier == UNNotificationDefaultActionIdentifier
-            ? UUID(uuidString: response.notification.request.identifier)
-            : nil
+        let identifier = response.notification.request.identifier
+        let clicked = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+        if clicked, identifier.hasPrefix(Notifier.checkPrefix) {
+            let slug = String(identifier.dropFirst(Notifier.checkPrefix.count))
+            let runID = response.notification.request.content.userInfo["checkRun"] as? String ?? ""
+            Task { @MainActor in
+                self.onActivateCheckRun?(slug, runID)
+            }
+            completionHandler()
+            return
+        }
+        let sessionID = clicked ? UUID(uuidString: identifier) : nil
         if let sessionID {
             Task { @MainActor in
                 self.onActivateSession?(sessionID)

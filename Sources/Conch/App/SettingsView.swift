@@ -44,6 +44,18 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Picker("Default assistant", selection: $settings.defaultAssistant) {
+                    ForEach(CodingAssistant.allCases, id: \.self) { Text($0.name).tag($0) }
+                }
+                TextField("Ollama model", text: $settings.ollamaModel, prompt: Text("Use assistant default"))
+                TextField("Custom CLI command", text: $settings.customAssistantCommand, prompt: Text("opencode"))
+            } header: {
+                Text("Coding assistants")
+            } footer: {
+                Text("New sessions and folders use your default assistant. Local sessions need Ollama running with the model installed. Aider defaults to qwen2.5-coder:7b. Custom commands run in your login shell.")
+            }
+
             Section("Terminal") {
                 Stepper(value: $settings.fontSize, in: 9...32, step: 1) {
                     LabeledContent("Font size", value: "\(Int(settings.fontSize)) pt")
@@ -85,6 +97,15 @@ struct SettingsView: View {
 
             Section("Sessions") {
                 Toggle("Restore sessions on launch", isOn: $settings.restoreSessionsOnLaunch)
+                Toggle(isOn: $settings.keepSessionsRunning) {
+                    Text("Keep sessions running when Conch quits")
+                    Text("Programs carry on while Conch is closed and reconnect when it opens. Quit and End Sessions (⌥⌘Q) stops them.")
+                }
+                .disabled(!settings.restoreSessionsOnLaunch)
+                Toggle(isOn: $settings.keepAwakeWhileWorking) {
+                    Text("Keep the Mac awake while sessions work")
+                    Text("And for an hour after the last one stops, so you can pick it up from the Claude app on your phone. The display can still sleep. Closing the lid still sleeps the Mac.")
+                }
                 Toggle("Notify when a session finishes", isOn: $settings.notifyWhenDone)
                 Toggle("Notify on bell or when a session needs input", isOn: $settings.notifyOnBell)
                 Toggle(isOn: $settings.showInMenuBar) {
@@ -99,6 +120,32 @@ struct SettingsView: View {
                     Text("Move idle sessions to Older after")
                     Text("Sessions with no typing, output or viewing for this long move to the Older section at the bottom of the sidebar.")
                 }
+            }
+
+            Section {
+                Picker("Model", selection: $settings.voiceModel) {
+                    ForEach(VoiceAgent.models, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                Toggle(isOn: $settings.voiceAsksFirst) {
+                    Text("Ask before risky steps")
+                    Text("Sending, posting, buying, deleting, running commands and changing system settings wait for you to say yes.")
+                }
+                Toggle(isOn: $settings.voiceIgnoresMacSound) {
+                    Text("Ignore sound playing on this Mac")
+                    Text("Voice hears you and not your videos, music or calls. Turn it off to have it listen to something on screen through the speakers. In voice control, what it hears then can be taken as a request.")
+                }
+                Picker("Text size", selection: $settings.voiceTextScale) {
+                    ForEach(AppSettings.voiceTextScales, id: \.self) { Text("\(Int(($0 * 100).rounded()))%").tag($0) }
+                }
+                Picker("Look", selection: $settings.voiceLook) {
+                    ForEach(VoiceLook.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            } header: {
+                Text("Voice")
+            } footer: {
+                Text("\(VoiceControl.Mode.controlling.shortcut) starts voice control and \(VoiceControl.Mode.dictating.shortcut) starts dictation, in any app. Tap to start and stop, or hold while you speak. Speech is transcribed on this Mac. In voice control, what you say and what is in the front window go to Claude and count toward your plan.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
 
             Section {
@@ -160,6 +207,24 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+
+            Section {
+                HStack {
+                    Image(systemName: "checklist")
+                        .foregroundStyle(.secondary)
+                    Text(settings.checksFolder)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("Choose…") { chooseChecksFolder() }
+                }
+            } header: {
+                Text("Checks folder")
+            } footer: {
+                Text("Each folder in here with a check.json is a check: a Claude prompt that runs on a schedule through launchd, even while Conch is closed. Checks in another folder stop running when you switch.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .frame(minWidth: 440, minHeight: 360)
@@ -185,6 +250,12 @@ struct SettingsView: View {
     private func chooseModulesFolder() {
         chooseFolder(prompt: "Choose", startingAt: settings.modulesFolder) { path in
             settings.modulesFolder = path.abbreviatingHome
+        }
+    }
+
+    private func chooseChecksFolder() {
+        chooseFolder(prompt: "Choose", startingAt: settings.checksFolder) { path in
+            settings.checksFolder = path.abbreviatingHome
         }
     }
 

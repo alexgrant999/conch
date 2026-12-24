@@ -25,7 +25,7 @@ extension SmokeTest {
         var failures: [String] = []
         var spec = LaunchSpec.claude(directory, remoteControl: false)
         let flag = "--settings=\(ContextStatusLine.settingsURL.path)"
-        let argv = LaunchCommand.claudeArgv(for: spec, displayName: "Smoke", restoring: false) ?? []
+        let argv = LaunchCommand.agentArgv(for: spec, sessionID: UUID(), displayName: "Smoke", restoring: false) ?? []
         if !argv.contains(flag) { failures.append("claude argv lacks \(flag): \(argv)") }
         if !LaunchCommand.contextArguments(for: .shell(directory)).isEmpty { failures.append("shell got context arguments") }
 
@@ -37,7 +37,7 @@ extension SmokeTest {
         }
 
         spec.claude?.initialPrompt = "-v keeps its dash"
-        let prompted = LaunchCommand.claudeArgv(for: spec, displayName: "Smoke", restoring: false) ?? []
+        let prompted = LaunchCommand.agentArgv(for: spec, sessionID: UUID(), displayName: "Smoke", restoring: false) ?? []
         if Array(prompted.suffix(2)) != ["--", "-v keeps its dash"] { failures.append("initial prompt argv: \(prompted)") }
         if LaunchCommand.initialPromptArguments(for: ClaudeOptions(initialPrompt: "purge")) != ["--", "purge "] {
             failures.append("one-word prompt is not padded")
@@ -137,6 +137,8 @@ extension SmokeTest {
         let rule = String(repeating: "─", count: 60)
         let screens: [(String, String, ContextActions.PromptState)] = [
             ("empty prompt with placeholder", "\(rule)\r\n❯\u{A0}\u{1B}[2mTry \"fix lint errors\"\u{1B}[22m\r\n\(rule)\r\n  footer\r\n", .empty),
+            ("empty prompt with grey placeholder", "\(rule)\r\n❯\u{A0}\u{1B}[38;2;95;95;95mTry \"fix lint errors\"\u{1B}[m\r\n\(rule)\r\n", .empty),
+            ("draft in color", "\(rule)\r\n❯\u{A0}\u{1B}[38;2;177;185;249m/compact\u{1B}[m\r\n\(rule)\r\n", .draft),
             ("bare empty prompt", "\(rule)\r\n❯\r\n\(rule)\r\n", .empty),
             ("one-line draft", "\(rule)\r\n❯\u{A0}half typed\r\n\(rule)\r\n", .draft),
             ("two-line draft", "\(rule)\r\n❯\u{A0}line one\r\n  line two\r\n\(rule)\r\n", .draft),

@@ -45,7 +45,7 @@ enum ContextActions {
     }
 
     /// Claude Code's input box is the rows between the last two rule lines. An empty prompt is one row: "❯" and
-    /// at most a dim placeholder or suggestion. Typed text is not dim, and Shift+Return adds rows.
+    /// at most a placeholder or suggestion, cut to fit. Typed text is in the default color, and Shift+Return adds rows.
     static func promptState(_ session: TerminalSession) -> PromptState {
         guard let rows = session.view.terminalContentSnapshot(region: .history(maximumScrollbackRows: -1))?.rows
         else { return .unknown }
@@ -60,8 +60,15 @@ enum ContextActions {
         // Anything but "❯" in front (bash mode shows "!") means the prompt is not plain.
         guard let marker = line.cells.firstIndex(where: { $0.text == "❯" }),
               line.cells[..<marker].allSatisfy(isBlank) else { return .draft }
-        let typed = line.cells[(marker + 1)...].contains { !isBlank($0) && !$0.attribute.style.contains(.dim) }
+        let typed = line.cells[(marker + 1)...].contains { !isBlank($0) && !isHint($0) }
         return typed ? .draft : .empty
+    }
+
+    /// Claude Code draws hints dim or, since 2.1.357 at the latest, in a plain grey.
+    private static func isHint(_ cell: TerminalCellSnapshot) -> Bool {
+        if cell.attribute.style.contains(.dim) { return true }
+        guard case .trueColor(let red, let green, let blue) = cell.attribute.fg else { return false }
+        return red == green && green == blue && (60...200).contains(red)
     }
 
     private static func isRule(_ row: String) -> Bool {

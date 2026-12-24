@@ -9,6 +9,9 @@ extension AppDelegate {
         let jump = item("Jump to Next Waiting", #selector(AttentionJump.jumpToNextWaiting(_:)), "j")
         jump.target = AttentionJump.shared
         menu.addItem(jump)
+        let catchUp = item("Catch Up", #selector(CatchUp.catchUp(_:)), "j", [.command, .shift])
+        catchUp.target = CatchUp.shared
+        menu.addItem(catchUp)
     }
 
     /// Starts the menu bar item after restore.

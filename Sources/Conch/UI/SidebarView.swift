@@ -17,7 +17,7 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SidebarTopBar()
+            SidebarTopBar(settings: store.settings)
             List(selection: selection) {
                 ForEach(store.sections) { section in
                     Section {
@@ -47,6 +47,19 @@ struct SidebarView: View {
                 if let session = session(for: ids) { AppActions.beginRename(session) }
             }
             ModulesSidebarSection()
+            ChecksSidebarSection()
+            Divider()
+            Button {
+                AppActions.openFolder()
+            } label: {
+                Label("Open Folder…", systemImage: "folder")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .help("Open Folder (⌘O)")
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: openDroppedFolders)
         .overlay {
@@ -112,17 +125,21 @@ struct SidebarView: View {
                 store.select(session)
                 AppActions.newTerminal(split: true)
             }
-            Button("Split Right with Claude") {
+            Button("Split Right with Assistant") {
                 store.select(session)
-                AppActions.newClaude(split: true)
+                AppActions.newAssistant(split: true)
             }
-            Button("New Claude Session Here") { AppActions.newClaude(in: dir) }
+            Button("New Assistant Session Here") { AppActions.newAssistant(in: dir) }
             Button("New Terminal Here") { AppActions.newTerminal(in: dir) }
+            if let reviewer = ReviewActions.reviewerKind(for: session) {
+                Button("Ask \(ReviewActions.agentName(reviewer)) to Review") { ReviewActions.requestReview(of: session) }
+                    .disabled(!ReviewActions.canRequest(session))
+            }
             Divider()
             Button("Reveal in Finder") { AppActions.revealInFinder(dir) }
             Button("Open in VS Code") { AppActions.openInEditor(dir) }
             Button("Copy Path") { AppActions.copyToPasteboard(dir) }
-            if AppActions.claudeSessionID(of: session) != nil {
+            if AppActions.conversationID(of: session) != nil {
                 Button("Copy Session ID") { AppActions.copySessionID(session) }
             }
             if let group = store.group(containing: session) {
@@ -139,10 +156,8 @@ struct SidebarView: View {
         let urlProviders = providers.filter { $0.canLoadObject(ofClass: URL.self) }
         for provider in urlProviders {
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                guard let url, url.isFileURL,
-                      (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return }
-                let path = url.path
-                Task { @MainActor in AppActions.newClaude(in: path) }
+                guard let url else { return }
+                Task { @MainActor in AppActions.openFolder(at: url) }
             }
         }
         return !urlProviders.isEmpty
@@ -170,16 +185,21 @@ final class SidebarGroupsObserver: ObservableObject {
 }
 
 private struct SidebarTopBar: View {
+    @ObservedObject var settings: AppSettings
+
     var body: some View {
         HStack(spacing: 6) {
-            Button {
-                AppActions.newClaude()
+            Menu {
+                ForEach(CodingAssistant.allCases, id: \.self) { assistant in
+                    Button(assistant.name) { AppActions.newAssistant(assistant) }
+                }
             } label: {
-                Label("New Claude", systemImage: "sparkle")
+                Label("New Session", systemImage: "plus")
                     .frame(maxWidth: .infinity)
+            } primaryAction: {
+                AppActions.newAssistant()
             }
-            .buttonStyle(.borderedProminent)
-            .help("New Claude Session (⌘N)")
+            .help("Start the default assistant (⌘N), or choose another assistant")
 
             Button {
                 AppActions.newTerminal()
@@ -196,6 +216,20 @@ private struct SidebarTopBar: View {
             }
             .buttonStyle(.bordered)
             .help("Quick Open (⌘P)")
+
+            Menu {
+                Picker("Sort Sessions By", selection: $settings.sidebarSort) {
+                    ForEach(SidebarSort.allCases, id: \.self) { sort in
+                        Text(sort.title).tag(sort)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+            }
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Sort sessions (now by \(settings.sidebarSort.title))")
         }
         .padding(.horizontal, 10)
         .padding(.top, 8)
@@ -223,7 +257,7 @@ private struct SidebarSectionHeader: View {
             .opacity(isHovering ? 1 : 0)
             .help("Open \(section.name) in Finder (⇧⌘O for the current session's project)")
             Menu {
-                Button("New Claude Session") { AppActions.newClaude(in: section.id) }
+                Button("New Assistant Session") { AppActions.newAssistant(in: section.id) }
                 Button("New Terminal") { AppActions.newTerminal(in: section.id) }
             } label: {
                 Image(systemName: "plus")

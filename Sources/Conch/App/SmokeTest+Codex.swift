@@ -17,7 +17,7 @@ extension SmokeTest {
 
         // Launch: plain, with a first message after "--", and resume once Codex has the session's file.
         var spec = LaunchSpec.codex(directory)
-        if LaunchCommand.claudeArgv(for: spec, displayName: "Smoke", restoring: false) != ["codex"] {
+        if LaunchCommand.agentArgv(for: spec, sessionID: UUID(), displayName: "Smoke", restoring: false) != ["codex"] {
             failures.append("new codex argv \(LaunchCommand.codexArgv(for: spec))")
         }
         spec.codex?.initialPrompt = "-v review the diff"

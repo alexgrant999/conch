@@ -59,7 +59,8 @@ final class AttentionStatusItem: NSObject, NSMenuDelegate {
         Self.populate(menu, store: store, target: self)
     }
 
-    /// Fills the menu: one item per waiting session in jump order, then Jump to Next Waiting and Show Conch.
+    /// Fills the menu: one item per waiting session in jump order, then Jump to Next Waiting, Catch Up and Show Conch.
+    /// A session's subtitle is its one-line summary when SessionSummaries has one.
     /// Static so the smoke test can check it without putting an item in the menu bar.
     static func populate(_ menu: NSMenu, store: SessionStore, target: AttentionStatusItem) {
         menu.removeAllItems()
@@ -83,7 +84,11 @@ final class AttentionStatusItem: NSObject, NSMenuDelegate {
                 state = "Finished"
                 item.image = stateImage("checkmark.circle.fill", colors: [.white, .systemGreen], pointSize: 12)
             }
-            let place = projects[session.id].map { "\(state) in \($0)" } ?? state
+            var place = projects[session.id].map { "\(state) in \($0)" } ?? state
+            if let summary = SessionSummaries.shared.summary(for: session.id) {
+                place = projects[session.id].map { "\($0): \(summary)" } ?? summary
+                item.toolTip = summary
+            }
             if #available(macOS 14.4, *) {
                 item.subtitle = place
             } else {
@@ -96,6 +101,9 @@ final class AttentionStatusItem: NSObject, NSMenuDelegate {
         jump.target = target
         jump.isEnabled = !waiting.isEmpty
         menu.addItem(jump)
+        let catchUp = NSMenuItem(title: "Catch Up…", action: #selector(AttentionStatusItem.catchUp(_:)), keyEquivalent: "")
+        catchUp.target = target
+        menu.addItem(catchUp)
         let show = NSMenuItem(title: "Show \(ConchInfo.appName)", action: #selector(AttentionStatusItem.showConch(_:)), keyEquivalent: "")
         show.target = target
         menu.addItem(show)
@@ -120,6 +128,10 @@ final class AttentionStatusItem: NSObject, NSMenuDelegate {
 
     @objc private func jumpToNext(_ sender: Any?) {
         AttentionJump.next(store: store ?? .shared)
+    }
+
+    @objc private func catchUp(_ sender: Any?) {
+        CatchUp.show(store: store ?? .shared)
     }
 
     @objc private func showConch(_ sender: Any?) {

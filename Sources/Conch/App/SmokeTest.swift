@@ -60,6 +60,10 @@ final class SmokeTest {
             results.finish(exitCode: 1, extra: nil)
             return
         }
+        // The checks look at each pane's own pty, so sessions run unheld except in checkSessionHolder.
+        store.settings.keepSessionsRunning = false
+        // The checks count on sessions staying in the order they were opened. checkSidebarSort covers the others.
+        store.settings.sidebarSort = .opened
 
         let directory: String
         do {
@@ -67,6 +71,15 @@ final class SmokeTest {
         } catch {
             record("temp directory", false, "\(error)")
             results.finish(exitCode: 1, extra: nil)
+            return
+        }
+
+        // CONCH_SMOKE_ONLY=voice runs just those checks.
+        if ProcessInfo.processInfo.environment["CONCH_SMOKE_ONLY"] == "voice" {
+            await checkVoice(directory: directory)
+            store.terminateAll()
+            try? FileManager.default.removeItem(atPath: directory)
+            results.finish(exitCode: results.allPassed ? 0 : 1, extra: nil)
             return
         }
 
@@ -149,7 +162,7 @@ final class SmokeTest {
         record("8 claude on login PATH", found,
                claudePath.map { "command -v claude: \($0)" } ?? "no absolute path, buffer tail: \(tail(shell.bufferText()))")
 
-        // 11 to 21: one check per feature added after v0.1, each in its own SmokeTest+<Feature>.swift.
+        // 11 on: one check per feature added after v0.1, each in its own SmokeTest+<Feature>.swift.
         await checkRecentConversations(directory: directory)
         await checkAttentionJump(directory: directory)
         await checkLayouts(directory: directory)
@@ -158,9 +171,18 @@ final class SmokeTest {
         await checkModules(directory: directory)
         await checkUsage(directory: directory)
         await checkOlder(directory: directory)
+        await checkSidebarSort(directory: directory)
         await checkProjectIcons(directory: directory)
         await checkModel(directory: directory)
         await checkCodex(directory: directory)
+        await checkAssistantFolders(directory: directory)
+        await checkMissingAssistant(directory: directory)
+        await checkCatchUp(directory: directory)
+        await checkSessionHolder(directory: directory)
+        await checkRemoteOpen(directory: directory)
+        await checkChecks(directory: directory)
+        checkKeepAwake()
+        await checkVoice(directory: directory)
 
         // 9. Closing a pane kills a foreground job that ignores SIGHUP and SIGTERM (servers reload on SIGHUP).
         let closedJob = await startStubbornJob(in: directory)
@@ -259,22 +281,22 @@ final class SmokeTest {
         var failures: [String] = []
 
         let fresh = LaunchSpec.claude(directory, remoteControl: true)
-        let freshArgv = LaunchCommand.claudeArgv(for: fresh, displayName: "Smoke", restoring: false) ?? []
+        let freshArgv = LaunchCommand.agentArgv(for: fresh, sessionID: UUID(), displayName: "Smoke", restoring: false) ?? []
         if !freshArgv.contains("--session-id") { failures.append("new claude lacks --session-id: \(freshArgv)") }
         if !freshArgv.contains("--remote-control=Smoke") { failures.append("new claude lacks --remote-control: \(freshArgv)") }
 
         // A fresh UUID has no transcript, so restoring must fall back to a new session with the same id.
-        let restoredArgv = LaunchCommand.claudeArgv(for: fresh, displayName: "Smoke", restoring: true) ?? []
+        let restoredArgv = LaunchCommand.agentArgv(for: fresh, sessionID: UUID(), displayName: "Smoke", restoring: true) ?? []
         if !restoredArgv.contains("--session-id") || restoredArgv.contains("--resume") {
             failures.append("restore without transcript: \(restoredArgv)")
         }
 
         // A name starting with "-" must stay attached, or claude reads it as an unknown option.
-        let dashed = LaunchCommand.claudeArgv(for: fresh, displayName: "-wip", restoring: false) ?? []
+        let dashed = LaunchCommand.agentArgv(for: fresh, sessionID: UUID(), displayName: "-wip", restoring: false) ?? []
         if !dashed.contains("--remote-control=-wip") { failures.append("dash-leading name not attached: \(dashed)") }
 
         let described = LaunchSpec.cloud(directory, target: "fix the login bug")
-        if let argv = LaunchCommand.claudeArgv(for: described, displayName: "Smoke", restoring: true) {
+        if let argv = LaunchCommand.agentArgv(for: described, sessionID: UUID(), displayName: "Smoke", restoring: true) {
             failures.append("restoring a described web session returned \(argv), expected nil")
         }
 
